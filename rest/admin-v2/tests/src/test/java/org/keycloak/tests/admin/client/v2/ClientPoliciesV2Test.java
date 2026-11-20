@@ -17,22 +17,21 @@
 
 package org.keycloak.tests.admin.client.v2;
 
+import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.BadRequestException;
 
-import org.keycloak.admin.api.AdminApi;
-import org.keycloak.admin.client.Keycloak;
 import org.keycloak.authentication.authenticators.client.ClientIdAndSecretAuthenticator;
 import org.keycloak.authentication.authenticators.client.JWTClientAuthenticator;
 import org.keycloak.authentication.authenticators.client.JWTClientSecretAuthenticator;
 import org.keycloak.authentication.authenticators.client.X509ClientAuthenticator;
 import org.keycloak.common.Profile;
+import org.keycloak.json.RawJsonValue;
 import org.keycloak.representations.admin.v2.OIDCClientRepresentation;
 import org.keycloak.representations.idm.ClientPoliciesRepresentation;
 import org.keycloak.representations.idm.ClientPolicyConditionConfigurationRepresentation;
@@ -41,46 +40,47 @@ import org.keycloak.representations.idm.ClientPolicyExecutorRepresentation;
 import org.keycloak.representations.idm.ClientPolicyRepresentation;
 import org.keycloak.representations.idm.ClientProfileRepresentation;
 import org.keycloak.representations.idm.ClientProfilesRepresentation;
+import org.keycloak.services.clientpolicy.ClientPolicyEvent;
+import org.keycloak.services.clientpolicy.condition.AnyClientConditionFactory;
 import org.keycloak.services.clientpolicy.condition.ClientUpdaterContextConditionFactory;
+import org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProvider;
 import org.keycloak.services.clientpolicy.executor.SecureClientAuthenticatorExecutor;
 import org.keycloak.services.clientpolicy.executor.SecureClientAuthenticatorExecutorFactory;
-import org.keycloak.testframework.annotations.InjectAdminClient;
-import org.keycloak.testframework.annotations.InjectHttpClient;
+import org.keycloak.testframework.annotations.InjectRealm;
 import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
+import org.keycloak.testframework.realm.ManagedRealm;
+import org.keycloak.testframework.remote.runonserver.InjectRunOnServer;
+import org.keycloak.testframework.remote.runonserver.RunOnServerClient;
 import org.keycloak.testframework.server.KeycloakServerConfig;
 import org.keycloak.testframework.server.KeycloakServerConfigBuilder;
+import org.keycloak.tests.providers.client.policies.TrackEventsClientPolicyExecutor;
 import org.keycloak.util.JsonSerialization;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.http.HttpMessage;
-import org.apache.http.client.methods.HttpDelete;
-import org.apache.http.client.methods.HttpPatch;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.client.methods.HttpPut;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.util.EntityUtils;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests that client policies are properly executed when creating/updating clients via the Admin API v2.
- * 
+ * <p>
  * These tests verify that the client policy framework correctly intercepts REGISTER, UPDATE, REGISTERED,
  * and UPDATED events when clients are managed through the v2 API endpoints.
- * 
+ * <p>
  * Note: Currently the v2 API creates clients in two phases:
  * 1. Create a minimal client with just clientId and protocol
  * 2. Update the client model with the full representation
- * 
+ * <p>
  * This means client policies are triggered on the minimal representation during CREATE, 
  * which doesn't include the client authenticator type. The policy is then triggered again
  * on UPDATE with the full model.
@@ -88,27 +88,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * @author <a href="mailto:erik.dewit@gmail.com">Erik de Wit</a>
  */
 @KeycloakIntegrationTest(config = ClientPoliciesV2Test.AdminV2Config.class)
-public class ClientPoliciesV2Test {
-
-    public static final String HOSTNAME_LOCAL_ADMIN = "http://localhost:8080/admin/api/master/clients/v2";
+public class ClientPoliciesV2Test extends AbstractClientApiV2Test {
     private static final String PROFILE_NAME = "TestProfile";
     private static final String POLICY_NAME = "TestPolicy";
-    
-    private static ObjectMapper mapper;
 
-    @InjectHttpClient
-    CloseableHttpClient client;
+    @InjectRunOnServer(realmRef = "testRealm")
+    RunOnServerClient runOnServer;
 
-    @InjectAdminClient
-    Keycloak adminClient;
+    @InjectRealm(ref = "testRealm")
+    ManagedRealm testRealm;
 
-    @BeforeAll
-    public static void setupMapper() {
-        mapper = new ObjectMapper();
+    @Override
+    public String getRealmName() {
+        return testRealm.getName();
     }
 
     @AfterEach
-    public void cleanup() throws Exception {
+    public void cleanup() {
         // Clean up any test clients
         cleanupClient("test-policy-client");
         cleanupClient("test-auto-config-client");
@@ -118,6 +114,8 @@ public class ClientPoliciesV2Test {
         // Revert to builtin profiles/policies
         revertToBuiltinProfiles();
         revertToBuiltinPolicies();
+
+        cleanupTrackEventsClientPolicyExecutor();
     }
 
     /**
@@ -130,10 +128,6 @@ public class ClientPoliciesV2Test {
         setupPolicyClientIdAndSecretNotAcceptable();
 
         // Try to create a client with client-secret authenticator (which should be rejected)
-        HttpPost request = new HttpPost(HOSTNAME_LOCAL_ADMIN);
-        setAuthHeader(request);
-        request.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
         OIDCClientRepresentation rep = new OIDCClientRepresentation();
         rep.setClientId("test-policy-client");
         rep.setEnabled(true);
@@ -142,13 +136,12 @@ public class ClientPoliciesV2Test {
         auth.setSecret("secret");
         rep.setAuth(auth);
 
-        request.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(request)) {
+        try (var response = getClientsApi().createClient(rep)) {
             // Should fail with 400 Bad Request due to policy violation
-            assertEquals(400, response.getStatusLine().getStatusCode());
-            String body = EntityUtils.toString(response.getEntity());
-            assertThat(body, containsString("invalid_client_metadata"));
+            assertEquals(400, response.getStatus());
+            String body = response.readEntity(String.class);
+            // TODO might be more consistent in error messages
+            assertThat(body, containsString("Invalid client metadata: token_endpoint_auth_method"));
         }
     }
 
@@ -165,10 +158,6 @@ public class ClientPoliciesV2Test {
         setupPolicyWithAutoConfiguration();
 
         // Create a confidential client with an auth method - policy should allow it
-        HttpPost request = new HttpPost(HOSTNAME_LOCAL_ADMIN);
-        setAuthHeader(request);
-        request.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
         OIDCClientRepresentation rep = new OIDCClientRepresentation();
         rep.setClientId("test-policy-client");
         rep.setEnabled(true);
@@ -179,12 +168,11 @@ public class ClientPoliciesV2Test {
         rep.setAuth(auth);
         // Add a login flow to ensure it's treated as a confidential client
         rep.setLoginFlows(Set.of(OIDCClientRepresentation.Flow.STANDARD));
+        rep.setRedirectUris(Set.of("http://localhost/callback"));
 
-        request.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(request)) {
-            int statusCode = response.getStatusLine().getStatusCode();
-            String body = EntityUtils.toString(response.getEntity());
+        try (var response = getClientsApi().createClient(rep)) {
+            int statusCode = response.getStatus();
+            String body = response.readEntity(String.class);
             assertEquals(201, statusCode, "Expected 201 but got " + statusCode + ": " + body);
             OIDCClientRepresentation created = mapper.readValue(body, OIDCClientRepresentation.class);
             assertEquals("test-policy-client", created.getClientId());
@@ -202,26 +190,33 @@ public class ClientPoliciesV2Test {
     @Test
     public void publicClientWithoutAuth() throws Exception {
         // Create a client without specifying auth - should be created as public client
-        HttpPost request = new HttpPost(HOSTNAME_LOCAL_ADMIN);
-        setAuthHeader(request);
-        request.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
         OIDCClientRepresentation rep = new OIDCClientRepresentation();
         rep.setClientId("test-auto-config-client");
         rep.setEnabled(true);
         rep.setLoginFlows(Set.of(OIDCClientRepresentation.Flow.STANDARD));
+        rep.setRedirectUris(Set.of("http://localhost/callback"));
 
-        request.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(request)) {
-            int statusCode = response.getStatusLine().getStatusCode();
-            String body = EntityUtils.toString(response.getEntity());
+        try (var response = getClientsApi().createClient(rep)) {
+            int statusCode = response.getStatus();
+            String body = response.readEntity(String.class);
             assertEquals(201, statusCode, "Expected 201 but got " + statusCode + ": " + body);
             OIDCClientRepresentation created = mapper.readValue(body, OIDCClientRepresentation.class);
             assertEquals("test-auto-config-client", created.getClientId());
             // Public clients don't have auth configuration
             // The auth field is null for public clients in the v2 API
+            assertNull(created.getAuth());
         }
+    }
+
+    private OIDCClientRepresentation getPutUpdateClientRep() {
+        OIDCClientRepresentation rep = new OIDCClientRepresentation();
+        rep.setClientId("test-put-update-client");
+        rep.setEnabled(true);
+        var auth = new OIDCClientRepresentation.Auth();
+        auth.setMethod(JWTClientSecretAuthenticator.PROVIDER_ID);
+        auth.setSecret("secret");
+        rep.setAuth(auth);
+        return rep;
     }
 
     /**
@@ -230,44 +225,34 @@ public class ClientPoliciesV2Test {
     @Test
     public void updateClientViaPutWithUnacceptableAuthType() throws Exception {
         // First create a client with acceptable auth type before policy is set
-        HttpPut createRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(createRequest);
-        createRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
-        OIDCClientRepresentation rep = new OIDCClientRepresentation();
-        rep.setClientId("test-put-update-client");
-        rep.setEnabled(true);
-        var auth = new OIDCClientRepresentation.Auth();
-        auth.setMethod(JWTClientSecretAuthenticator.PROVIDER_ID);
-        auth.setSecret("secret");
-        rep.setAuth(auth);
-
-        createRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(createRequest)) {
-            assertEquals(201, response.getStatusLine().getStatusCode());
-            EntityUtils.consumeQuietly(response.getEntity());
+        OIDCClientRepresentation rep = getPutUpdateClientRep();
+        try (var response = getClientsApi().createClient(rep)) {
+            assertEquals(201, response.getStatus());
         }
 
         // Now setup policy
         setupPolicyClientIdAndSecretNotAcceptable();
 
         // Try to update the client to use an unacceptable auth type
-        HttpPut updateRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(updateRequest);
-        updateRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
         rep.setAuth(new OIDCClientRepresentation.Auth());
         rep.getAuth().setMethod(ClientIdAndSecretAuthenticator.PROVIDER_ID);
         rep.getAuth().setSecret("newsecret");
 
-        updateRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(updateRequest)) {
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
             // Should fail with 400 Bad Request due to policy violation
-            assertEquals(400, response.getStatusLine().getStatusCode());
-            String body = EntityUtils.toString(response.getEntity());
-            assertThat(body, containsString("invalid_client_metadata"));
+            assertEquals(400, response.getStatus());
+            String body = response.readEntity(String.class);
+            // TODO might be more consistent in error messages
+            assertThat(body, containsString("Invalid client metadata: token_endpoint_auth_method"));
+
+            // Verify the client was NOT updated (transaction rollback worked)
+            OIDCClientRepresentation current = (OIDCClientRepresentation) getClientsApi().client("test-put-update-client").getClient();
+
+            // Should still have the original auth method, not the rejected one
+            assertEquals(JWTClientSecretAuthenticator.PROVIDER_ID, current.getAuth().getMethod(),
+                "Client auth method should remain unchanged after policy rejection");
+            assertEquals("secret", current.getAuth().getSecret(),
+                "Client secret should remain unchanged after policy rejection");
         }
     }
 
@@ -278,39 +263,21 @@ public class ClientPoliciesV2Test {
     @Test
     public void updateClientViaPutWithAcceptableAuthType() throws Exception {
         // First create a client BEFORE the policy is set
-        HttpPut createRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(createRequest);
-        createRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
-        OIDCClientRepresentation rep = new OIDCClientRepresentation();
-        rep.setClientId("test-put-update-client");
-        rep.setEnabled(true);
-        var auth = new OIDCClientRepresentation.Auth();
-        auth.setMethod(JWTClientSecretAuthenticator.PROVIDER_ID);
-        auth.setSecret("secret");
-        rep.setAuth(auth);
-
-        createRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(createRequest)) {
-            assertEquals(201, response.getStatusLine().getStatusCode());
-            EntityUtils.consumeQuietly(response.getEntity());
+        OIDCClientRepresentation rep = getPutUpdateClientRep();
+        try (var response = getClientsApi().createClient(rep)) {
+            assertEquals(201, response.getStatus());
         }
 
         // Now setup policy
         setupPolicyClientIdAndSecretNotAcceptable();
 
         // Update the client to use another acceptable auth type
-        HttpPut updateRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(updateRequest);
-        updateRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
 
         rep.getAuth().setMethod(JWTClientAuthenticator.PROVIDER_ID);
-        updateRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
 
-        try (var response = client.execute(updateRequest)) {
-            int statusCode = response.getStatusLine().getStatusCode();
-            String body = EntityUtils.toString(response.getEntity());
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
+            int statusCode = response.getStatus();
+            String body = response.readEntity(String.class);
             assertEquals(200, statusCode, "Expected 200 but got " + statusCode + ": " + body);
             OIDCClientRepresentation updated = mapper.readValue(body, OIDCClientRepresentation.class);
             assertThat(updated.getAuth().getMethod(), is(JWTClientAuthenticator.PROVIDER_ID));
@@ -323,9 +290,6 @@ public class ClientPoliciesV2Test {
     @Test
     public void updateClientViaPatchWithUnacceptableAuthType() throws Exception {
         // First create a client with acceptable auth type
-        HttpPut createRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-patch-update-client");
-        setAuthHeader(createRequest);
-        createRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
 
         OIDCClientRepresentation rep = new OIDCClientRepresentation();
         rep.setClientId("test-patch-update-client");
@@ -335,34 +299,34 @@ public class ClientPoliciesV2Test {
         auth.setSecret("secret");
         rep.setAuth(auth);
 
-        createRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(createRequest)) {
-            assertEquals(201, response.getStatusLine().getStatusCode());
-            EntityUtils.consumeQuietly(response.getEntity());
+        try (var response = getClientsApi().createClient(rep)) {
+            assertEquals(201, response.getStatus());
         }
 
         // Now setup policy
         setupPolicyClientIdAndSecretNotAcceptable();
 
         // Try to patch the client to use an unacceptable auth type
-        HttpPatch patchRequest = new HttpPatch(HOSTNAME_LOCAL_ADMIN + "/test-patch-update-client");
-        setAuthHeader(patchRequest);
-        patchRequest.setHeader(HttpHeaders.CONTENT_TYPE, AdminApi.CONTENT_TYPE_MERGE_PATCH);
 
         OIDCClientRepresentation patch = new OIDCClientRepresentation();
         var patchAuth = new OIDCClientRepresentation.Auth();
         patchAuth.setMethod(ClientIdAndSecretAuthenticator.PROVIDER_ID);
         patch.setAuth(patchAuth);
 
-        patchRequest.setEntity(new StringEntity(mapper.writeValueAsString(patch)));
+        BadRequestException ex = assertThrows(
+            BadRequestException.class,
+            () -> getClientsApi().client(rep.getClientId()).patchClient(new ByteArrayInputStream(mapper.writeValueAsBytes(patch)))
+        );
+        assertTrue(ex.getMessage().contains("HTTP 400 Bad Request"));
 
-        try (var response = client.execute(patchRequest)) {
-            // Should fail with 400 Bad Request due to policy violation
-            assertEquals(400, response.getStatusLine().getStatusCode());
-            String body = EntityUtils.toString(response.getEntity());
-            assertThat(body, containsString("invalid_client_metadata"));
-        }
+        // Verify the client was NOT updated (transaction rollback worked)
+        OIDCClientRepresentation current = (OIDCClientRepresentation) getClientsApi().client("test-patch-update-client").getClient();
+
+        // Should still have the original auth method, not the rejected one
+        assertEquals(JWTClientSecretAuthenticator.PROVIDER_ID, current.getAuth().getMethod(),
+            "Client auth method should remain unchanged after policy rejection");
+        assertEquals("secret", current.getAuth().getSecret(),
+            "Client secret should remain unchanged after policy rejection");
     }
 
 
@@ -373,40 +337,21 @@ public class ClientPoliciesV2Test {
     @Test
     public void policyAppliedOnUpdateWithoutAuthTypeChange() throws Exception {
         // Create a client BEFORE the policy is set
-        HttpPut createRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(createRequest);
-        createRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
+        OIDCClientRepresentation rep = getPutUpdateClientRep();
 
-        OIDCClientRepresentation rep = new OIDCClientRepresentation();
-        rep.setClientId("test-put-update-client");
-        rep.setEnabled(true);
-        var auth = new OIDCClientRepresentation.Auth();
-        auth.setMethod(JWTClientSecretAuthenticator.PROVIDER_ID);
-        auth.setSecret("secret");
-        rep.setAuth(auth);
-
-        createRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(createRequest)) {
-            assertEquals(201, response.getStatusLine().getStatusCode());
-            EntityUtils.consumeQuietly(response.getEntity());
+        try (var response = getClientsApi().createClient(rep)) {
+            assertEquals(201, response.getStatus());
         }
 
         // Now setup policy
         setupPolicyClientIdAndSecretNotAcceptable();
 
         // Update client without changing auth type (just change description)
-        HttpPut updateRequest = new HttpPut(HOSTNAME_LOCAL_ADMIN + "/test-put-update-client");
-        setAuthHeader(updateRequest);
-        updateRequest.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-
         rep.setDescription("Updated description");
-        updateRequest.setEntity(new StringEntity(mapper.writeValueAsString(rep)));
-
-        try (var response = client.execute(updateRequest)) {
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
             // Should succeed since auth type is still acceptable
-            int statusCode = response.getStatusLine().getStatusCode();
-            String body = EntityUtils.toString(response.getEntity());
+            int statusCode = response.getStatus();
+            String body = response.readEntity(String.class);
             assertEquals(200, statusCode, "Expected 200 but got " + statusCode + ": " + body);
             OIDCClientRepresentation updated = mapper.readValue(body, OIDCClientRepresentation.class);
             assertThat(updated.getDescription(), is("Updated description"));
@@ -415,37 +360,149 @@ public class ClientPoliciesV2Test {
     }
 
     /**
+     * GET /clients/{client}
+     * Policy Events: ClientPolicyEvent.VIEW
+     */
+    @Test
+    public void getClientViewEvent() throws Exception {
+        setupAlwaysAppliedTestPolicy();
+
+        assertNotNull(getClientApi("account").getClient());
+
+        assertClientPolicyEventIsEmitted(ClientPolicyEvent.VIEW);
+    }
+
+    /**
+     * POST /clients
+     * Policy Events: ClientPolicyEvent.REGISTER + ClientPolicyEvent.REGISTERED
+     */
+    @Test
+    public void createClientRegisterEvent() throws Exception {
+        setupAlwaysAppliedTestPolicy();
+
+        OIDCClientRepresentation rep = new OIDCClientRepresentation();
+        rep.setClientId("client-123");
+
+        try (var response = getClientsApi().createClient(rep)) {
+            assertThat(response.getStatus(), is(201));
+        }
+
+        assertClientPolicyEventIsEmitted(ClientPolicyEvent.REGISTER, ClientPolicyEvent.REGISTERED);
+    }
+
+    /**
+     * PUT /clients/{client}
+     * Policy Events:
+     * - a) Create a new client via PUT: ClientPolicyEvent.REGISTER, ClientPolicyEvent.REGISTERED
+     * - b) Update the client: ClientPolicyEvent.UPDATE, ClientPolicyEvent.UPDATED
+     */
+    @Test
+    public void updateClientUpdateEvent() throws Exception {
+        setupAlwaysAppliedTestPolicy();
+
+        OIDCClientRepresentation rep = getPutUpdateClientRep();
+
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
+            assertEquals(201, response.getStatus());
+        }
+
+        assertClientPolicyEventIsEmitted(ClientPolicyEvent.REGISTER, ClientPolicyEvent.REGISTERED);
+
+        rep = getPutUpdateClientRep();
+        rep.setDescription("Updated");
+
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
+            assertEquals(200, response.getStatus());
+        }
+
+        assertClientPolicyEventIsEmitted(ClientPolicyEvent.UPDATE, ClientPolicyEvent.UPDATED);
+    }
+
+    /**
+     * DELETE /clients/{client}
+     * Policy Events: ClientPolicyEvent.UNREGISTER
+     */
+    @Test
+    public void deleteClientUnregisterEvent() throws Exception {
+
+        OIDCClientRepresentation rep = getPutUpdateClientRep();
+
+        try (var response = getClientsApi().client(rep.getClientId()).createOrUpdateClient(rep)) {
+            assertEquals(201, response.getStatus());
+        }
+
+        setupAlwaysAppliedTestPolicy();
+        cleanupClient(rep.getClientId());
+
+        assertClientPolicyEventIsEmitted(ClientPolicyEvent.UNREGISTER);
+    }
+
+    private void assertClientPolicyEventIsEmitted(ClientPolicyEvent... events) {
+        runOnServer.run(session -> {
+            TrackEventsClientPolicyExecutor executor = (TrackEventsClientPolicyExecutor) session.getProvider(ClientPolicyExecutorProvider.class, TrackEventsClientPolicyExecutor.PROVIDER_ID);
+            assertNotNull(executor);
+            try {
+                var foundEvents = executor.getEvents();
+                assertNotNull(foundEvents);
+                assertThat(foundEvents, contains(events));
+                assertThat(foundEvents, hasSize(events.length));
+            } finally {
+                executor.clearEventResult();
+            }
+        });
+    }
+
+    private void cleanupTrackEventsClientPolicyExecutor() {
+        runOnServer.run(session -> {
+            TrackEventsClientPolicyExecutor executor = (TrackEventsClientPolicyExecutor) session.getProvider(ClientPolicyExecutorProvider.class, TrackEventsClientPolicyExecutor.PROVIDER_ID);
+            assertNotNull(executor);
+            executor.clearEventResult();
+        });
+    }
+
+    /**
      * Sets up a policy that does NOT allow client_id and secret authenticator.
      * Only JWT-based authenticators are allowed.
      */
     private void setupPolicyClientIdAndSecretNotAcceptable() throws Exception {
-        setupPolicy("Test Profile/Policy that restricts client authenticators");
+        setupSecureClientAuthenticatorPolicy("Test Profile/Policy that restricts client authenticators");
     }
 
     /**
      * Sets up a policy with auto-configuration that defaults to X509 authenticator.
      */
     private void setupPolicyWithAutoConfiguration() throws Exception {
-        setupPolicy("Test Profile/Policy with auto-configuration - defaults to X509",
+        setupSecureClientAuthenticatorPolicy("Test Profile/Policy with auto-configuration - defaults to X509",
                 config -> config.setDefaultClientAuthenticator(X509ClientAuthenticator.PROVIDER_ID));
     }
 
-    private void setupPolicy(String description) throws Exception {
-        setupPolicy(description, PROFILE_NAME, POLICY_NAME, (config) -> {
+    private void setupAlwaysAppliedTestPolicy() throws Exception {
+        ClientPolicyExecutorRepresentation executorRep = new ClientPolicyExecutorRepresentation();
+        executorRep.setExecutorProviderId(TrackEventsClientPolicyExecutor.PROVIDER_ID);
+
+        TrackEventsClientPolicyExecutor.Configuration config = new TrackEventsClientPolicyExecutor.Configuration();
+        RawJsonValue configNode = RawJsonValue.of(JsonSerialization.mapper.convertValue(config, Object.class));
+        executorRep.setConfiguration(configNode);
+
+        ClientPolicyConditionRepresentation conditionRep = new ClientPolicyConditionRepresentation();
+        conditionRep.setConditionProviderId(AnyClientConditionFactory.PROVIDER_ID);
+
+        ClientPolicyConditionConfigurationRepresentation conditionConfig = new ClientPolicyConditionConfigurationRepresentation();
+        RawJsonValue conditionConfigNode = RawJsonValue.of(JsonSerialization.mapper.convertValue(conditionConfig, Object.class));
+        conditionRep.setConfiguration(conditionConfigNode);
+
+        setupPolicy("Test Profile/Policy that handles the TrackEventsClientPolicyExecutor and verifies types", PROFILE_NAME, POLICY_NAME, executorRep, conditionRep);
+    }
+
+    private void setupSecureClientAuthenticatorPolicy(String description) throws Exception {
+        setupSecureClientAuthenticatorPolicy(description, (config) -> {
         });
     }
 
-    private void setupPolicy(String description, Consumer<SecureClientAuthenticatorExecutor.Configuration> configuration) throws Exception {
-        setupPolicy(description, PROFILE_NAME, POLICY_NAME, configuration);
-    }
-
-    private void setupPolicy(String description, String profileName, String policyName, Consumer<SecureClientAuthenticatorExecutor.Configuration> configuration) throws Exception {
-        // Create profile
-        ClientProfileRepresentation profileRep = new ClientProfileRepresentation();
-        profileRep.setName(profileName);
-        profileRep.setDescription(description);
-        profileRep.setExecutors(new ArrayList<>());
-
+    /**
+     * Setup secure client authenticator executor
+     */
+    private void setupSecureClientAuthenticatorPolicy(String description, Consumer<SecureClientAuthenticatorExecutor.Configuration> configuration) throws Exception {
         ClientPolicyExecutorRepresentation executorRep = new ClientPolicyExecutorRepresentation();
         executorRep.setExecutorProviderId(SecureClientAuthenticatorExecutorFactory.PROVIDER_ID);
 
@@ -458,23 +515,8 @@ public class ClientPoliciesV2Test {
         configuration.accept(config);
 
         // Use JsonSerialization mapper to properly serialize with @JsonProperty annotations
-        JsonNode configNode = JsonSerialization.mapper.readValue(
-                JsonSerialization.mapper.writeValueAsBytes(config), JsonNode.class);
+        RawJsonValue configNode = RawJsonValue.of(JsonSerialization.mapper.convertValue(config, Object.class));
         executorRep.setConfiguration(configNode);
-        profileRep.getExecutors().add(executorRep);
-
-        ClientProfilesRepresentation profilesRep = new ClientProfilesRepresentation();
-        profilesRep.setProfiles(List.of(profileRep));
-
-        adminClient.realm("master").clientPoliciesProfilesResource().updateProfiles(profilesRep);
-
-        // Create policy
-        ClientPolicyRepresentation policyRep = new ClientPolicyRepresentation();
-        policyRep.setName(policyName);
-        policyRep.setDescription(description);
-        policyRep.setEnabled(true);
-        policyRep.setProfiles(List.of(profileName));
-        policyRep.setConditions(new ArrayList<>());
 
         // Add condition for authenticated user context
         ClientPolicyConditionRepresentation conditionRep = new ClientPolicyConditionRepresentation();
@@ -485,22 +527,47 @@ public class ClientPoliciesV2Test {
                 ClientUpdaterContextConditionFactory.UPDATE_CLIENT_SOURCE,
                 List.of(ClientUpdaterContextConditionFactory.BY_AUTHENTICATED_USER)
         );
-        JsonNode conditionConfigNode = JsonSerialization.mapper.readValue(
-                JsonSerialization.mapper.writeValueAsBytes(conditionConfig), JsonNode.class);
+        RawJsonValue conditionConfigNode = RawJsonValue.of(JsonSerialization.mapper.convertValue(conditionConfig, Object.class));
         conditionRep.setConfiguration(conditionConfigNode);
-        policyRep.getConditions().add(conditionRep);
+
+        setupPolicy(description, PROFILE_NAME, POLICY_NAME, executorRep, conditionRep);
+    }
+
+    private void setupPolicy(String description, String profileName, String policyName, ClientPolicyExecutorRepresentation executor, ClientPolicyConditionRepresentation condition) {
+        // Create profile
+        ClientProfileRepresentation profileRep = new ClientProfileRepresentation();
+        profileRep.setName(profileName);
+        profileRep.setDescription(description);
+        profileRep.setExecutors(new ArrayList<>());
+
+        profileRep.getExecutors().add(executor);
+
+        ClientProfilesRepresentation profilesRep = new ClientProfilesRepresentation();
+        profilesRep.setProfiles(List.of(profileRep));
+
+        adminClient.realm(getRealmName()).clientPoliciesProfilesResource().updateProfiles(profilesRep);
+
+        // Create policy
+        ClientPolicyRepresentation policyRep = new ClientPolicyRepresentation();
+        policyRep.setName(policyName);
+        policyRep.setDescription(description);
+        policyRep.setEnabled(true);
+        policyRep.setProfiles(List.of(profileName));
+        policyRep.setConditions(new ArrayList<>());
+
+        policyRep.getConditions().add(condition);
 
         ClientPoliciesRepresentation policiesRep = new ClientPoliciesRepresentation();
         policiesRep.setPolicies(List.of(policyRep));
 
-        adminClient.realm("master").clientPoliciesPoliciesResource().updatePolicies(policiesRep);
+        adminClient.realm(getRealmName()).clientPoliciesPoliciesResource().updatePolicies(policiesRep);
     }
 
     private void revertToBuiltinProfiles() {
         try {
             ClientProfilesRepresentation emptyProfiles = new ClientProfilesRepresentation();
             emptyProfiles.setProfiles(List.of());
-            adminClient.realm("master").clientPoliciesProfilesResource().updateProfiles(emptyProfiles);
+            adminClient.realm(getRealmName()).clientPoliciesProfilesResource().updateProfiles(emptyProfiles);
         } catch (Exception e) {
             // Ignore cleanup errors
         }
@@ -510,7 +577,7 @@ public class ClientPoliciesV2Test {
         try {
             ClientPoliciesRepresentation emptyPolicies = new ClientPoliciesRepresentation();
             emptyPolicies.setPolicies(List.of());
-            adminClient.realm("master").clientPoliciesPoliciesResource().updatePolicies(emptyPolicies);
+            adminClient.realm(getRealmName()).clientPoliciesPoliciesResource().updatePolicies(emptyPolicies);
         } catch (Exception e) {
             // Ignore cleanup errors
         }
@@ -518,25 +585,19 @@ public class ClientPoliciesV2Test {
 
     private void cleanupClient(String clientId) {
         try {
-            HttpDelete deleteRequest = new HttpDelete(HOSTNAME_LOCAL_ADMIN + "/" + clientId);
-            setAuthHeader(deleteRequest);
-            try (var response = client.execute(deleteRequest)) {
-                EntityUtils.consumeQuietly(response.getEntity());
+            try (var response = getClientsApi().client(clientId).deleteClient()) {
+                // Nothing needed here.
             }
         } catch (Exception e) {
             // Ignore cleanup errors
         }
     }
 
-    private void setAuthHeader(HttpMessage request) {
-        String token = adminClient.tokenManager().getAccessTokenString();
-        request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token);
-    }
-
     public static class AdminV2Config implements KeycloakServerConfig {
         @Override
         public KeycloakServerConfigBuilder configure(KeycloakServerConfigBuilder config) {
-            return config.features(Profile.Feature.CLIENT_ADMIN_API_V2);
+            return config.features(Profile.Feature.CLIENT_ADMIN_API_V2)
+                    .dependency("org.keycloak.tests", "keycloak-tests-custom-providers");
         }
     }
 }

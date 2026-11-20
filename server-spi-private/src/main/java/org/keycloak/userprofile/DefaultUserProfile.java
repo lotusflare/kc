@@ -19,11 +19,12 @@
 
 package org.keycloak.userprofile;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -48,6 +49,7 @@ import static org.keycloak.models.UserModel.DISABLED_REASON;
 import static org.keycloak.models.UserModel.IS_TEMP_ADMIN_ATTR_NAME;
 import static org.keycloak.userprofile.UserProfileUtil.createUserProfileMetadata;
 import static org.keycloak.userprofile.UserProfileUtil.isRootAttribute;
+import static org.keycloak.userprofile.UserProfileUtil.setDefaultValuesForReadOnlyAttributes;
 
 /**
  * <p>The default implementation for {@link UserProfile}. Should be reused as much as possible by the different implementations
@@ -92,17 +94,25 @@ public final class DefaultUserProfile implements UserProfile {
 
     @Override
     public UserModel create() throws ValidationException {
+        return create(true);
+    }
+
+    @Override
+    public UserModel create(boolean validate) throws ValidationException {
         if (user != null) {
             throw new RuntimeException("User already created");
         }
 
-        if (!validated) {
+        if (validate && !validated) {
             validate();
         }
 
         user = userSupplier.apply(this.attributes);
 
-        return updateInternal(user, false);
+        updateInternal(user, false);
+        setDefaultValuesForReadOnlyAttributes(user, attributes);
+
+        return user;
     }
 
     @Override
@@ -221,23 +231,37 @@ public final class DefaultUserProfile implements UserProfile {
 
     @Override
     public <R extends AbstractUserRepresentation> R toRepresentation(boolean full) {
+        return toRepresentation(full, full);
+    }
+
+    @Override
+    public <R extends AbstractUserRepresentation> R toRepresentation(boolean full, boolean includeMetadata) {
         if (user == null) {
             throw new IllegalStateException("Can not create the representation because the user is not yet created");
         }
 
         R rep = createUserRepresentation(full);
-        Map<String, List<String>> readable = attributes.getReadable();
-        Map<String, List<String>> attributesRep = new HashMap<>(readable);
+        Map<String, List<String>> attributesRep;
+
+        if (full) {
+            attributesRep = new HashMap<>(attributes.getReadable());
+            if (includeMetadata) {
+                rep.setUserProfileMetadata(createUserProfileMetadata(session, this));
+            }
+        } else {
+            attributesRep = new HashMap<>(attributes.getDefaultAttributes());
+        }
 
         // all the attributes here have read access and might be available in the representation
-        for (String name : readable.keySet()) {
-            List<String> values = attributesRep.getOrDefault(name, Collections.emptyList())
-                    .stream().filter(StringUtil::isNotBlank)
-                    .collect(Collectors.toList());
+        Iterator<Entry<String, List<String>>> iterator = attributesRep.entrySet().iterator();
 
-            if (values.isEmpty()) {
-                // make sure empty attributes are not in the representation
-                attributesRep.remove(name);
+        while (iterator.hasNext()) {
+            Entry<String, List<String>> entry = iterator.next();
+            String name = entry.getKey();
+            List<String> values = entry.getValue();
+
+            if (values == null || values.isEmpty()) {
+                iterator.remove();
                 continue;
             }
 
@@ -249,7 +273,7 @@ public final class DefaultUserProfile implements UserProfile {
                 }
 
                 boolean isUnmanagedAttribute = metadata.getAttribute(name).isEmpty();
-                String value = isUnmanagedAttribute ? null : values.stream().findFirst().orElse(null);
+                String value = isUnmanagedAttribute ? null : values.get(0);
 
                 if (UserModel.USERNAME.equals(name)) {
                     rep.setUsername(value);
@@ -262,8 +286,7 @@ public final class DefaultUserProfile implements UserProfile {
                     rep.setLastName(value);
                 }
 
-                // we don't have root attributes as a regular attribute in the representation as they have their own fields
-                attributesRep.remove(name);
+                iterator.remove();
             }
         }
 
@@ -284,7 +307,6 @@ public final class DefaultUserProfile implements UserProfile {
 
         rep.setId(user.getId());
         rep.setAttributes(attributesRep.isEmpty() ? null : attributesRep);
-        rep.setUserProfileMetadata(createUserProfileMetadata(session, this));
 
         return rep;
     }

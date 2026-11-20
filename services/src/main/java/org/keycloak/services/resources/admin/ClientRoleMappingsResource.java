@@ -45,6 +45,7 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleMapperModel;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.utils.ModelToRepresentation;
+import org.keycloak.models.utils.RoleUtils;
 import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.services.ErrorResponse;
 import org.keycloak.services.ErrorResponseException;
@@ -107,7 +108,7 @@ public class ClientRoleMappingsResource {
     public Stream<RoleRepresentation> getClientRoleMappings() {
         viewPermission.require();
 
-        return user.getClientRoleMappingsStream(client).map(ModelToRepresentation::toBriefRepresentation);
+        return user.getClientRoleMappingsStream(client).filter(auth.roles()::canView).map(ModelToRepresentation::toBriefRepresentation);
     }
 
     /**
@@ -128,10 +129,17 @@ public class ClientRoleMappingsResource {
     public Stream<RoleRepresentation> getCompositeClientRoleMappings(@Parameter(description = "if false, return roles with their attributes") @QueryParam("briefRepresentation") @DefaultValue("true") boolean briefRepresentation) {
         viewPermission.require();
 
-        Stream<RoleModel> roles = client.getRolesStream();
         Function<RoleModel, RoleRepresentation> toBriefRepresentation = briefRepresentation
                 ? ModelToRepresentation::toBriefRepresentation : ModelToRepresentation::toRepresentation;
-        return roles.filter(user::hasRole).map(toBriefRepresentation);
+
+        // Pre-compute the full effective role set once (direct + group-inherited
+        // roles for users, direct only for groups), then filter by client.
+        // This avoids the O(C*M*D) cost of calling user.hasRole() per client
+        // role, which recursively expands composites without memoization.
+        return RoleUtils.getDeepRoleMappings(user).stream()
+                .filter(r -> r.isClientRole() && r.getContainerId().equals(client.getId()))
+                .filter(auth.roles()::canView)
+                .map(toBriefRepresentation);
     }
 
     /**

@@ -41,6 +41,7 @@ import jakarta.persistence.criteria.Root;
 import org.keycloak.authorization.AuthorizationProvider;
 import org.keycloak.authorization.fgap.AdminPermissionsSchema;
 import org.keycloak.authorization.jpa.entities.PolicyEntity;
+import org.keycloak.authorization.jpa.entities.ScopeEntity;
 import org.keycloak.authorization.model.Policy;
 import org.keycloak.authorization.model.Resource;
 import org.keycloak.authorization.model.ResourceServer;
@@ -104,7 +105,7 @@ public class JPAPolicyStore implements PolicyStore {
 
         PolicyEntity policyEntity = entityManager.find(PolicyEntity.class, id);
 
-        if (policyEntity == null) {
+        if (policyEntity == null || (resourceServer != null && !policyEntity.getResourceServer().getId().equals(resourceServer.getId()))) {
             return null;
         }
 
@@ -183,11 +184,13 @@ public class JPAPolicyStore implements PolicyStore {
                     }
 
                     predicates.add(root.joinMap("config").key().in(value[0]));
-                    predicates.add(builder.like(root.joinMap("config").value().as(String.class), "%" + value[1] + "%"));
+                    String escapedConfigValue = value[1].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("*", "%");
+                    predicates.add(builder.like(root.joinMap("config").value().as(String.class), "%" + escapedConfigValue + "%", '\\'));
                     break;
                 case TYPE:
                 case NAME:
-                    predicates.add(builder.like(builder.lower(root.get(filterOption.getName())), "%" + value[0].toLowerCase() + "%"));
+                    String escapedValue = value[0].toLowerCase().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("*", "%");
+                    predicates.add(builder.like(builder.lower(root.get(filterOption.getName())), "%" + escapedValue + "%", '\\'));
                     break;
                 default:
                     throw new IllegalArgumentException("Unsupported filter [" + filterOption + "]");
@@ -382,9 +385,9 @@ public class JPAPolicyStore implements PolicyStore {
 
         query.select(from.get("id"));
 
-        Join<Object, Object> scope = from.join("scopes");
-        MapJoin<Object, Object, Object> config = from.joinMap("config");
-        Join<Object, Object> associatedPolicy = from.join("associatedPolicies");
+        Join<PolicyEntity, ScopeEntity> scope = from.join("scopes");
+        MapJoin<PolicyEntity, String, String> config = from.joinMap("config");
+        Join<PolicyEntity, PolicyEntity> associatedPolicy = from.join("associatedPolicies");
 
         List<Predicate> predicates = new LinkedList<>();
 
@@ -401,13 +404,14 @@ public class JPAPolicyStore implements PolicyStore {
         predicates.add(cb.equal(config.value(), resourceType));
 
         if (configKey != null) {
-            MapJoin<Object, Object, Object> associatedPolicyConfig = associatedPolicy.joinMap("config");
+            MapJoin<PolicyEntity, String, String> associatedPolicyConfig = associatedPolicy.joinMap("config");
             List<Predicate> configValuePredicates = new LinkedList<>();
 
             predicates.add(cb.equal(associatedPolicyConfig.key(), configKey));
 
             for (String value : configValues) {
-                configValuePredicates.add(cb.like(associatedPolicyConfig.value().as(String.class), "%" + value + "%"));
+                String escapedValue = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("*", "%");
+                configValuePredicates.add(cb.like(associatedPolicyConfig.value().as(String.class), "%" + escapedValue + "%", '\\'));
             }
 
             predicates.add(cb.or(configValuePredicates.toArray(new Predicate[0])));

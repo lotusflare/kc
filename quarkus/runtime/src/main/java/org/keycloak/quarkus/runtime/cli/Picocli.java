@@ -50,7 +50,6 @@ import org.keycloak.quarkus.runtime.cli.command.Tools;
 import org.keycloak.quarkus.runtime.cli.command.WindowsService;
 import org.keycloak.quarkus.runtime.configuration.ConfigArgsConfigSource;
 import org.keycloak.quarkus.runtime.configuration.Configuration;
-import org.keycloak.quarkus.runtime.configuration.DisabledMappersInterceptor;
 import org.keycloak.quarkus.runtime.configuration.KcUnmatchedArgumentException;
 import org.keycloak.quarkus.runtime.configuration.MicroProfileConfigProvider;
 import org.keycloak.quarkus.runtime.configuration.PropertyMappingInterceptor;
@@ -59,7 +58,7 @@ import org.keycloak.quarkus.runtime.configuration.mappers.PropertyMapper;
 import org.keycloak.quarkus.runtime.configuration.mappers.PropertyMappers;
 
 import io.quarkus.bootstrap.runner.QuarkusEntryPoint;
-import io.quarkus.dev.console.QuarkusConsole;
+import io.quarkus.dev.console.TerminalUtils;
 import io.quarkus.runtime.LaunchMode;
 import io.smallrye.config.ConfigValue;
 import io.smallrye.mutiny.tuples.Functions.TriConsumer;
@@ -89,7 +88,7 @@ public class Picocli {
 
     static final String PROVIDER_TIMESTAMP_ERROR = "A provider JAR was updated since the last build, please rebuild for this to be fully utilized.";
     static final String PROVIDER_TIMESTAMP_WARNING = "A provider jar has a different timestamp than when the optimized container image was created. If you are changing provider jars after the build, you must run another build to properly account for those modifications.";
-    static final String KC_PROVIDER_FILE_PREFIX = "kc.provider.file.";
+    public static final String KC_PROVIDER_FILE_PREFIX = "kc.provider.file.";
     public static final String ARG_PREFIX = "--";
     public static final String ARG_SHORT_PREFIX = "-";
     public static final String NO_PARAM_LABEL = "none";
@@ -106,7 +105,7 @@ public class Picocli {
     private Set<String> duplicatedOptionsNames = new HashSet<String>();
 
     public static boolean hasColorSupport() {
-        return QuarkusConsole.hasColorSupport();
+        return TerminalUtils.hasColorSupport();
     }
 
     public Ansi getColorMode() {
@@ -184,7 +183,7 @@ public class Picocli {
             // to reuse the previous result either means we need to duplicate the logic in the execute method
             // or refactor the above logic so that it happens in the command logic
             // We could also reduce the memory footprint of the ParseResult, but that looks a little hackish
-            int exitCode = cmd.execute(argArray);
+            int exitCode = execute(cmd, argArray);
 
             exit(exitCode);
         } catch (ParameterException parEx) {
@@ -192,6 +191,10 @@ public class Picocli {
         } catch (ProfileException | PropertyException proEx) {
             usageException(proEx.getMessage(), proEx.getCause());
         }
+    }
+
+    protected int execute(CommandLine cmd, String[] argArray) {
+        return cmd.execute(argArray);
     }
 
     public Optional<AbstractCommand> getParsedCommand() {
@@ -240,104 +243,102 @@ public class Picocli {
             validateBuildtime();
         }
 
-        final boolean disabledMappersInterceptorEnabled = DisabledMappersInterceptor.isEnabled(); // return to the state before the disable
-        try {
-            DisabledMappersInterceptor.disable(); // we want all properties, even disabled ones
+        final List<String> ignoredRunTime = new ArrayList<>();
+        final Set<String> disabledBuildTime = new LinkedHashSet<>();
+        final Set<String> disabledRunTime = new LinkedHashSet<>();
+        final Set<String> deprecatedInUse = new LinkedHashSet<>();
+        final Set<String> missingOption = new LinkedHashSet<>();
+        final Set<String> ambiguousSpi = new LinkedHashSet<>();
+        final Set<String> unnecessary = new LinkedHashSet<>();
+        final LinkedHashMap<String, String> secondClassOptions = new LinkedHashMap<>();
 
-            final List<String> ignoredRunTime = new ArrayList<>();
-            final Set<String> disabledBuildTime = new LinkedHashSet<>();
-            final Set<String> disabledRunTime = new LinkedHashSet<>();
-            final Set<String> deprecatedInUse = new LinkedHashSet<>();
-            final Set<String> missingOption = new LinkedHashSet<>();
-            final Set<String> ambiguousSpi = new LinkedHashSet<>();
-            final Set<String> unnecessary = new LinkedHashSet<>();
-            final LinkedHashMap<String, String> secondClassOptions = new LinkedHashMap<>();
+        final Set<PropertyMapper<?>> disabledMappers = new HashSet<>();
+        if (options.includeBuildTime) {
+            disabledMappers.addAll(PropertyMappers.getDisabledBuildTimeMappers().values());
+        }
+        if (options.includeRuntime) {
+            disabledMappers.addAll(PropertyMappers.getDisabledRuntimeMappers().values());
+        }
 
-            final Set<PropertyMapper<?>> disabledMappers = new HashSet<>();
-            if (options.includeBuildTime) {
-                disabledMappers.addAll(PropertyMappers.getDisabledBuildTimeMappers().values());
-            }
-            if (options.includeRuntime) {
-                disabledMappers.addAll(PropertyMappers.getDisabledRuntimeMappers().values());
-            }
-
-            // first validate the advertised property names
-            // - this allows for efficient resolution of wildcard values and checking spi options
-            Configuration.getPropertyNames().forEach(name -> {
-                if (!name.startsWith(MicroProfileConfigProvider.NS_KEYCLOAK_PREFIX)) {
-                    return; // there are canonical mappings to kc. values - no need to consider alternative forms
-                }
+        // first validate the advertised property names
+        // - this allows for efficient resolution of wildcard values and checking spi options
+        Configuration.getPropertyNames().forEach(name -> {
+            if (name.startsWith(PropertyMappers.KC_SPI_PREFIX)) {
                 if (!options.includeRuntime) {
                     checkRuntimeSpiOptions(name, ignoredRunTime);
                 }
                 if (PropertyMappers.isMaybeSpiBuildTimeProperty(name)) {
                     ambiguousSpi.add(name);
                 }
-                PropertyMapper<?> mapper = PropertyMappers.getMapper(name);
-                if (mapper == null) {
-                    return; // TODO: need to look for disabled Wildcard mappers
+            }
+            PropertyMapper<?> mapper = PropertyMappers.getMapper(name);
+            if (mapper == null || mapper.getOption().isSynthetic()) {
+                return; // TODO: need to look for disabled Wildcard mappers
+            }
+            var forKey = mapper.forKey(name);
+            if (!name.equals(forKey.getFrom())) {
+                ConfigValue value = getUnmappedValue(name);
+                if (value.getValue() != null && isUserModifiable(value)) {
+                    secondClassOptions.put(name, forKey.getFrom());
                 }
-                var forKey = mapper.forKey(name);
-                if (!name.equals(forKey.getFrom())) {
-                    ConfigValue value = getUnmappedValue(name);
-                    if (value.getValue() != null && isUserModifiable(value)) {
-                        secondClassOptions.put(name, forKey.getFrom());
-                    }
-                }
-                if (!mapper.hasWildcard()) {
-                    return; // non-wildcard options will be validated in the next pass
-                }
+            }
+            if (!mapper.hasWildcard() // non-wildcard options will be validated in the next pass
+                    // validate only canonical mappings to kc. values - no need to consider alternative forms
+                    || !name.startsWith(MicroProfileConfigProvider.NS_KEYCLOAK_PREFIX)) {
+                return;
+            }
+            validateProperty(abstractCommand, options, ignoredRunTime, disabledBuildTime, disabledRunTime,
+                    deprecatedInUse, missingOption, false, forKey, unnecessary);
+        });
+
+        // second pass validate any property mapper not seen in the first pass
+        // - this will catch required values, anything missing from the property names, or disabled
+        for (PropertyMapper<?> mapper : PropertyMappers.getMappers()) {
+            if (!mapper.hasWildcard() && !mapper.getOption().isSynthetic()) {
                 validateProperty(abstractCommand, options, ignoredRunTime, disabledBuildTime, disabledRunTime,
-                        deprecatedInUse, missingOption, disabledMappers.contains(mapper), forKey, unnecessary);
-            });
+                        deprecatedInUse, missingOption, false, mapper, unnecessary);
+            }
+        }
 
-            // second pass validate any property mapper not seen in the first pass
-            // - this will catch required values, anything missing from the property names, or disabled
-            for (PropertyMapper<?> mapper : PropertyMappers.getMappers()) {
-                if (!mapper.hasWildcard()) {
-                    validateProperty(abstractCommand, options, ignoredRunTime, disabledBuildTime, disabledRunTime,
-                            deprecatedInUse, missingOption, disabledMappers.contains(mapper), mapper, unnecessary);
-                }
-            }
+        PropertyMappers.getPropertyMapperGroupings().forEach(g -> g.validateConfig(this));
 
-            PropertyMappers.getPropertyMapperGroupings().forEach(g -> g.validateConfig(this));
+        // third pass check for disabled mappers
+        for (PropertyMapper<?> mapper : disabledMappers) {
+            if (!mapper.hasWildcard() && !mapper.getOption().isSynthetic()) {
+                validateProperty(abstractCommand, options, ignoredRunTime, disabledBuildTime, disabledRunTime,
+                        deprecatedInUse, missingOption, true, mapper, unnecessary);
+            }
+        }
 
-            // third pass check for disabled mappers
-            for (PropertyMapper<?> mapper : disabledMappers) {
-                if (!mapper.hasWildcard()) {
-                    validateProperty(abstractCommand, options, ignoredRunTime, disabledBuildTime, disabledRunTime,
-                            deprecatedInUse, missingOption, disabledMappers.contains(mapper), mapper, unnecessary);
-                }
-            }
+        if (!missingOption.isEmpty()) {
+            throw new PropertyException("The following options are required: \n%s".formatted(String.join("\n", missingOption)));
+        }
+        if (!ignoredRunTime.isEmpty()) {
+            info(format("The following run time options were found, but will be ignored during build time: %s\n",
+                    String.join(", ", ignoredRunTime)));
+        }
 
-            if (!missingOption.isEmpty()) {
-                throw new PropertyException("The following options are required: \n%s".formatted(String.join("\n", missingOption)));
-            }
-            if (!ignoredRunTime.isEmpty()) {
-                info(format("The following run time options were found, but will be ignored during build time: %s\n",
-                        String.join(", ", ignoredRunTime)));
-            }
+        if (!disabledBuildTime.isEmpty()) {
+            outputDisabledProperties(disabledBuildTime, true);
+        } else if (!disabledRunTime.isEmpty()) {
+            outputDisabledProperties(disabledRunTime, false);
+        }
 
-            if (!disabledBuildTime.isEmpty()) {
-                outputDisabledProperties(disabledBuildTime, true);
-            } else if (!disabledRunTime.isEmpty()) {
-                outputDisabledProperties(disabledRunTime, false);
-            }
-
-            if (!deprecatedInUse.isEmpty()) {
-                warn("The following used options or option values are DEPRECATED and will be removed or their behaviour changed in a future release:\n" + String.join("\n", deprecatedInUse) + "\nConsult the Release Notes for details.");
-            }
-            if (!ambiguousSpi.isEmpty()) {
-                warn("The following SPI options are using the legacy format and are not being treated as build time options. Please use the new format with the appropriate -- separators to resolve this ambiguity: " + String.join("\n", ambiguousSpi));
-            }
-            secondClassOptions.forEach((key, firstClass) -> {
+        if (!deprecatedInUse.isEmpty()) {
+            warn("The following used options or option values are DEPRECATED and will be removed or their behaviour changed in a future release:\n" + String.join("\n", deprecatedInUse) + "\nConsult the Release Notes for details.");
+        }
+        if (!ambiguousSpi.isEmpty()) {
+            warn("The following SPI options are using the legacy format and are not being treated as build time options. Please use the new format with the appropriate -- separators to resolve this ambiguity: " + String.join("\n", ambiguousSpi));
+        }
+        secondClassOptions.forEach((key, firstClass) -> {
+            if (Configuration.getConfigValue(firstClass).getConfigSourceName() != null) {
+                warn("With the first-class option `%s` set, you should remove the usage of `%s`".formatted(firstClass, key));
+            } else {
                 warn("Please use the first-class option `%s` instead of `%s`".formatted(firstClass, key));
-            });
-            if (!unnecessary.isEmpty()) {
-                info("The following options were specified, but are typically not relevant for this command: " + String.join("\n", unnecessary));
             }
-        } finally {
-            DisabledMappersInterceptor.enable(disabledMappersInterceptorEnabled);
+        });
+        if (!unnecessary.isEmpty()) {
+            info("The following options were specified, but are typically not relevant for this command: " + String.join("\n", unnecessary));
         }
     }
 
@@ -351,7 +352,7 @@ public class Picocli {
                 if (newValue == null || oldValue == null) {
                     changed = true;
                 } else if (!warnedTimestampChanged && timestampChanged(oldValue, newValue)) {
-                    if (Configuration.getOptionalBooleanKcValue("run-in-container").orElse(false)) {
+                    if (Environment.isRunInContainer()) {
                         warnedTimestampChanged = true;
                         warn(PROVIDER_TIMESTAMP_WARNING);
                     } else {
@@ -375,7 +376,7 @@ public class Picocli {
         }
     }
 
-    static boolean timestampChanged(String oldValue, String newValue) {
+    public static boolean timestampChanged(String oldValue, String newValue) {
         long longNewValue = Long.valueOf(newValue);
         long longOldValue = Long.valueOf(oldValue);
         // docker commonly truncates to the second at runtime, so we'll allow that special case
@@ -440,9 +441,6 @@ public class Picocli {
     }
 
     private static void checkRuntimeSpiOptions(String key, final List<String> ignoredRunTime) {
-        if (!key.startsWith(PropertyMappers.KC_SPI_PREFIX)) {
-            return;
-        }
         boolean buildTimeOption = PropertyMappers.isSpiBuildTimeProperty(key);
 
         if (!buildTimeOption) {
@@ -603,15 +601,17 @@ public class Picocli {
             // Completion is inheriting mixinStandardHelpOptions = true
         }
 
-        spec.addUnmatchedArgsBinding(CommandLine.Model.UnmatchedArgsBinding.forStringArrayConsumer(new ISetter() {
-            @Override
-            public <T> T set(T value) {
-                if (value != null) {
-                    unrecognizedArgs.addAll(Arrays.asList((String[]) value));
+        if (spec.subcommands().isEmpty() && spec.userObject() instanceof AbstractCommand ac && getIncludeOptions(ac).allowUnrecognized) {
+            spec.addUnmatchedArgsBinding(CommandLine.Model.UnmatchedArgsBinding.forStringArrayConsumer(new ISetter() {
+                @Override
+                public <T> T set(T value) {
+                    if (value != null) {
+                        unrecognizedArgs.addAll(Arrays.asList((String[]) value));
+                    }
+                    return null; // doesn't matter
                 }
-                return null; // doesn't matter
-            }
-        }));
+            }));
+        }
 
         spec.subcommands().values().forEach(c -> updateSpecHelpAndUnmatched(c.getCommandSpec(), unrecognizedArgs));
     }
@@ -674,10 +674,10 @@ public class Picocli {
 
     private String getCommandNameForHelp() {
         // enforce kc.sh for ALL mode to ensure consistent line wrapping
-        if (getCommandMode() == CommandMode.ALL) {
-            return "kc.sh";
-        }
-        return Environment.getCommand();
+        return switch (getCommandMode()) {
+        case WIN -> "kc.bat";
+        default -> "kc.sh";
+        };
     }
 
     private void configureUsageHelpWidth(CommandLine cmd) {
@@ -732,6 +732,9 @@ public class Picocli {
                     .validate(false);
 
             for (PropertyMapper<?> mapper : entry.getValue()) {
+                if (mapper.getOption().isSynthetic()) {
+                    continue;
+                }
                 String name = mapper.getCliFormat();
 
                 boolean hidden = mapper.isHidden() || ac.isHiddenCategory(mapper.getCategory())
@@ -870,7 +873,7 @@ public class Picocli {
         );
     }
 
-    private static void checkChangesInBuildOptions(TriConsumer<String, String, String> valueChanged) {
+    public void checkChangesInBuildOptions(TriConsumer<String, String, String> valueChanged) {
         var current = getNonPersistedBuildTimeOptions();
         var persisted = Configuration.getRawPersistedProperties();
 

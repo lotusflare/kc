@@ -23,7 +23,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.keycloak.common.Version;
 import org.keycloak.common.crypto.FipsMode;
@@ -31,10 +33,10 @@ import org.keycloak.config.HttpOptions;
 import org.keycloak.config.LoggingOptions;
 import org.keycloak.config.Option;
 import org.keycloak.config.SecurityOptions;
-import org.keycloak.platform.Platform;
 import org.keycloak.quarkus.runtime.Environment;
 import org.keycloak.quarkus.runtime.KeycloakMain;
 import org.keycloak.quarkus.runtime.cli.Picocli;
+import org.keycloak.quarkus.runtime.cli.command.AbstractAutoBuildCommand;
 import org.keycloak.quarkus.runtime.configuration.Configuration;
 import org.keycloak.quarkus.runtime.configuration.IgnoredArtifacts;
 
@@ -54,6 +56,7 @@ import io.quarkus.bootstrap.workspace.WorkspaceModuleId;
 import io.quarkus.maven.dependency.Dependency;
 import io.quarkus.maven.dependency.DependencyBuilder;
 import io.quarkus.runtime.configuration.QuarkusConfigFactory;
+import org.apache.commons.io.FileUtils;
 import org.eclipse.microprofile.config.spi.ConfigProviderResolver;
 
 import static java.util.Optional.ofNullable;
@@ -112,7 +115,7 @@ public class Keycloak {
 
         public Keycloak start(List<String> rawArgs) {
             if (homeDir == null) {
-                homeDir = Platform.getPlatform().getTmpDirectory().toPath();
+                homeDir = initTempDirectory("keycloak-home");
             }
 
             List<String> args = new ArrayList<>(rawArgs);
@@ -176,6 +179,7 @@ public class Keycloak {
     private List<Dependency> dependencies;
     private boolean fipsEnabled;
     private Properties systemProperties;
+    private CountDownLatch closed;
 
     public Keycloak() {
         this(null, Version.VERSION, List.of(), false);
@@ -206,16 +210,17 @@ public class Keycloak {
             curated = builder.build().bootstrap();
             AugmentAction action = curated.createAugmentor();
             Environment.setHomeDir(homeDir);
-            initSys(args.toArray(String[]::new));
-            System.setProperty(Environment.KC_TEST_REBUILD, "true");
+            if (!initSys(args.toArray(String[]::new))) {
+                return this;
+            }
             StartupAction startupAction = action.createInitialRuntimeApplication();
-            System.getProperties().remove(Environment.KC_TEST_REBUILD);
-
+            closed = new CountDownLatch(1);
+            startupAction.addRuntimeCloseTask(closed::countDown);
             application = startupAction.runMainClass(args.toArray(new String[0]));
 
             return this;
         } catch (Exception cause) {
-            throw new RuntimeException("Fail to start the server", cause);
+            throw new RuntimeException("Failed to start the server", cause);
         }
     }
 
@@ -303,6 +308,11 @@ public class Keycloak {
             } catch (Exception cause) {
                 cause.printStackTrace();
             }
+            try {
+                closed.await(); // wait for an orderly completion of all cleanup in the other thread
+            } catch (InterruptedException e) {
+                e.printStackTrace();
+            }
         }
 
         QuarkusConfigFactory.setConfig(null);
@@ -326,7 +336,8 @@ public class Keycloak {
      * Uses a dummy {@link Picocli} to process the args and set system
      * variables needed to run augmentation
      */
-    public static void initSys(String... args) {
+    public static boolean initSys(String... args) {
+        AtomicBoolean result = new AtomicBoolean();
         Picocli picocli = new Picocli() {
 
             @Override
@@ -341,10 +352,33 @@ public class Keycloak {
 
             @Override
             public void exit(int exitCode) {
-                // do nothing
+                result.set(exitCode == AbstractAutoBuildCommand.REBUILT_EXIT_CODE);
             }
         };
         picocli.parseAndRun(List.of(args));
         System.setProperty(Environment.KC_CONFIG_BUILT, "true");
+        return result.get();
     }
+
+    public static Path initTempDirectory(String name) {
+        String buildDir = System.getProperty("project.build.directory");
+        if (buildDir == null) {
+            try {
+                Path tempDirectory = Files.createTempDirectory(name);
+                tempDirectory.toFile().deleteOnExit();
+                return tempDirectory.toAbsolutePath();
+            } catch (IOException e) {
+                throw new RuntimeException("Could not create temporary directory", e);
+            }
+        } else {
+            Path tempDirectory = Path.of(buildDir, name);
+            try {
+                FileUtils.deleteDirectory(tempDirectory.toFile());
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+            return tempDirectory;
+        }
+    }
+
 }

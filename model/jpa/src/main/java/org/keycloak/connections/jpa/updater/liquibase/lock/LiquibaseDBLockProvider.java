@@ -63,7 +63,10 @@ public class LiquibaseDBLockProvider implements DBLockProvider {
             LiquibaseConnectionProvider liquibaseProvider = session.getProvider(LiquibaseConnectionProvider.class);
             JpaConnectionProviderFactory jpaProviderFactory = (JpaConnectionProviderFactory) session.getKeycloakSessionFactory().getProviderFactory(JpaConnectionProvider.class);
 
-            this.dbConnection = jpaProviderFactory.getConnection();
+            // Ownership transfers to dbConnection; close(), restart(), and LiquibaseException cleanup call safeCloseConnection().
+            @SuppressWarnings("required.method.not.called")
+            Connection connection = jpaProviderFactory.getConnection();
+            this.dbConnection = connection;
             String defaultSchema = jpaProviderFactory.getSchema();
 
             try {
@@ -98,7 +101,7 @@ public class LiquibaseDBLockProvider implements DBLockProvider {
                     logger.warnf("Locking namespace %s which was already locked in this provider", lock);
                     return;
                 } else {
-                    throw new RuntimeException(String.format("Trying to get a lock when one was already taken by the provider"));
+                    throw new RuntimeException("Trying to get a lock when one was already taken by the provider");
                 }
             }
 
@@ -110,13 +113,17 @@ public class LiquibaseDBLockProvider implements DBLockProvider {
 
             }, (int iteration, Throwable e) -> {
 
+                safeRollbackConnection();
                 if (e instanceof LockRetryException && iteration < (DEFAULT_MAX_ATTEMPTS - 1)) {
                     // Indicates we should try to acquire lock again in different transaction
-                    safeRollbackConnection();
                     restart();
                 } else {
-                    safeRollbackConnection();
                     safeCloseConnection();
+                    // Fail fast with the original exception, as retrying would only hit a null lockService
+                    if (e instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    throw (Error) e;
                 }
 
             }, DEFAULT_MAX_ATTEMPTS, 10);
@@ -165,9 +172,7 @@ public class LiquibaseDBLockProvider implements DBLockProvider {
 
     @Override
     public void close() {
-        KeycloakModelUtils.suspendJtaTransaction(session.getKeycloakSessionFactory(), () -> {
-            safeCloseConnection();
-        });
+        KeycloakModelUtils.suspendJtaTransaction(session.getKeycloakSessionFactory(), this::safeCloseConnection);
     }
 
     private void safeRollbackConnection() {

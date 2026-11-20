@@ -30,9 +30,10 @@ import org.keycloak.models.cache.infinispan.ClientAdapter;
 import org.keycloak.models.cache.infinispan.RealmAdapter;
 import org.keycloak.testframework.annotations.InjectRealm;
 import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
+import org.keycloak.testframework.realm.ClientBuilder;
 import org.keycloak.testframework.realm.ManagedRealm;
+import org.keycloak.testframework.realm.RealmBuilder;
 import org.keycloak.testframework.realm.RealmConfig;
-import org.keycloak.testframework.realm.RealmConfigBuilder;
 import org.keycloak.testframework.remote.runonserver.InjectRunOnServer;
 import org.keycloak.testframework.remote.runonserver.RunOnServerClient;
 
@@ -86,6 +87,26 @@ public class CacheTest {
             Assertions.assertEquals(200, realm.getAccessCodeLifespanLogin());
             testApp = session.clients().getClientById(realm, appId);
             Assertions.assertFalse(testApp.isEnabled());
+        });
+    }
+
+    @Test
+    public void testUserManagedAccessAllowedReadAfterRealmUpdated() {
+        runOnServer.run(session -> {
+            RealmModel realm = session.realms().getRealmByName("test");
+            assertTrue(realm instanceof RealmAdapter);
+            assertTrue(realm.isEnabled());
+            Assertions.assertFalse(realm.isUserManagedAccessAllowed());
+
+            // any update to the realm makes the following reads go through the updated delegate
+            realm.setDisplayName("cache-test");
+            Assertions.assertFalse(realm.isUserManagedAccessAllowed());
+
+            realm.setUserManagedAccessAllowed(true);
+            assertTrue(realm.isUserManagedAccessAllowed());
+
+            realm.setUserManagedAccessAllowed(false);
+            realm.setDisplayName(null);
         });
     }
 
@@ -146,9 +167,9 @@ public class CacheTest {
     public static final class CacheRealmConfig implements RealmConfig {
 
         @Override
-        public RealmConfigBuilder configure(RealmConfigBuilder realm) {
+        public RealmBuilder configure(RealmBuilder realm) {
             realm.name("test");
-            realm.addClient("test-app");
+            realm.clients(ClientBuilder.create("test-app"));
             return realm;
         }
     }

@@ -42,16 +42,21 @@ import org.keycloak.testframework.https.CertificatesConfig;
 import org.keycloak.testframework.https.CertificatesConfigBuilder;
 import org.keycloak.testframework.https.InjectCertificates;
 import org.keycloak.testframework.https.ManagedCertificates;
+import org.keycloak.testframework.realm.ClientBuilder;
 import org.keycloak.testframework.realm.ManagedRealm;
+import org.keycloak.testframework.realm.RealmBuilder;
 import org.keycloak.testframework.realm.RealmConfig;
-import org.keycloak.testframework.realm.RealmConfigBuilder;
+import org.keycloak.testframework.realm.UserBuilder;
 import org.keycloak.testframework.remote.timeoffset.InjectTimeOffSet;
 import org.keycloak.testframework.remote.timeoffset.TimeOffSet;
 import org.keycloak.testframework.util.ApiUtil;
 import org.keycloak.tests.utils.admin.AdminApiUtil;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import static org.keycloak.tests.utils.admin.AdminApiUtil.addAdminApiClientScope;
 
 /**
  * Test for the various "Advanced" scenarios of java admin-client
@@ -81,36 +86,30 @@ public class AdminClientTest {
 
     private static final String X509_CLIENT_ID  = "x509-client-sa";
 
+    @BeforeEach
+    public void ensureAdminApiScope() {
+        addAdminApiClientScope(testRealm.admin(), CLIENT_ID);
+        addAdminApiClientScope(testRealm.admin(), X509_CLIENT_ID);
+    }
+
     @Test
     public void clientCredentialsAuthSuccess() {
-        Keycloak adminClient = adminClientFactory.create()
-                .realm(testRealm.getName())
-                .clientId(CLIENT_ID)
-                .clientSecret(CLIENT_SECRET)
-                .grantType(OAuth2Constants.CLIENT_CREDENTIALS)
-                .autoClose()
-                .build();
+        Keycloak adminClient = createAdminClient();
 
-            // Check possible to load the realm
-            RealmRepresentation realm = adminClient.realm(testRealm.getName()).toRepresentation();
-            Assertions.assertEquals(testRealm.getName(), realm.getRealm());
+        // Check possible to load the realm
+        RealmRepresentation realm = adminClient.realm(testRealm.getName()).toRepresentation();
+        Assertions.assertEquals(testRealm.getName(), realm.getRealm());
 
-            timeOffSet.set(1000);
+        timeOffSet.set(1000);
 
-            // Check still possible to load the realm after original token expired (admin client should automatically re-authenticate)
-            realm = adminClient.realm(testRealm.getName()).toRepresentation();
-            Assertions.assertEquals(testRealm.getName(), realm.getRealm());
+        // Check still possible to load the realm after original token expired (admin client should automatically re-authenticate)
+        realm = adminClient.realm(testRealm.getName()).toRepresentation();
+        Assertions.assertEquals(testRealm.getName(), realm.getRealm());
     }
 
     @Test
     public void clientCredentialsClientDisabled() {
-        Keycloak adminClient = adminClientFactory.create()
-                .realm(testRealm.getName())
-                .clientId(CLIENT_ID)
-                .clientSecret(CLIENT_SECRET)
-                .grantType(OAuth2Constants.CLIENT_CREDENTIALS)
-                .autoClose()
-                .build();
+        Keycloak adminClient = createAdminClient();
 
         // Check possible to load the realm
         RealmRepresentation realm = adminClient.realm(testRealm.getName()).toRepresentation();
@@ -306,44 +305,55 @@ public class AdminClientTest {
     private static class TestRealmConfig implements RealmConfig {
 
         @Override
-        public RealmConfigBuilder configure(RealmConfigBuilder realm) {
-            realm.addUser(TEST_USER_USERNAME)
+        public RealmBuilder configure(RealmBuilder realm) {
+            realm.users(UserBuilder.create(TEST_USER_USERNAME)
                     .name("test", "user")
                     .email("testuser@localhost.com")
                     .emailVerified(true)
                     .password(TEST_USER_PASSWORD)
                     .clientRoles(Constants.REALM_MANAGEMENT_CLIENT_ID, AdminRoles.REALM_ADMIN)
-                    .roles(OAuth2Constants.OFFLINE_ACCESS);
+                    .realmRoles(OAuth2Constants.OFFLINE_ACCESS));
 
-            realm.addClient(CLIENT_ID)
+            realm.clients(ClientBuilder.create(CLIENT_ID)
                     .secret(CLIENT_SECRET)
-                    .serviceAccountsEnabled(true);
+                    .serviceAccountsEnabled(true));
 
-            realm.addUser(ServiceAccountConstants.SERVICE_ACCOUNT_USER_PREFIX + CLIENT_ID)
+            realm.users(UserBuilder.create(ServiceAccountConstants.SERVICE_ACCOUNT_USER_PREFIX + CLIENT_ID)
                     .name("serviceAccount", "user")
                     .email("serviceAccountUser@localhost.com")
                     .serviceAccountId(CLIENT_ID)
-                    .clientRoles(Constants.REALM_MANAGEMENT_CLIENT_ID, AdminRoles.REALM_ADMIN);
+                    .clientRoles(Constants.REALM_MANAGEMENT_CLIENT_ID, AdminRoles.REALM_ADMIN));
 
-            realm.addClient(X509_CLIENT_ID)
+            realm.clients(ClientBuilder.create(X509_CLIENT_ID)
                     .serviceAccountsEnabled(true)
                     .authenticatorType(X509ClientAuthenticator.PROVIDER_ID)
                     .attribute(X509ClientAuthenticator.ATTR_SUBJECT_DN, "(.*?)(?:$)")
-                    .attribute(X509ClientAuthenticator.ATTR_ALLOW_REGEX_PATTERN_COMPARISON, "true");
+                    .attribute(X509ClientAuthenticator.ATTR_CA_SUBJECT_DN, "CN=myclient")
+                    .attribute(X509ClientAuthenticator.ATTR_ALLOW_REGEX_PATTERN_COMPARISON, "true"));
 
             // This user is associated with the x509-client-sa service account above and
             // give the service account a service account role "realm-management:realm-admin".
             // Without the "realm-management:realm-admin" role we won't be able to test any actual
             // admin call.
-            realm.addUser(ServiceAccountConstants.SERVICE_ACCOUNT_USER_PREFIX + X509_CLIENT_ID)
+            realm.users(UserBuilder.create(ServiceAccountConstants.SERVICE_ACCOUNT_USER_PREFIX + X509_CLIENT_ID)
                     .name("x509ServiceAccount", "user")
                     .email("x509ServiceAccountUser@localhost.com")
                     .emailVerified(true)
                     .serviceAccountId(X509_CLIENT_ID)
-                    .clientRoles(Constants.REALM_MANAGEMENT_CLIENT_ID, AdminRoles.REALM_ADMIN);
+                    .clientRoles(Constants.REALM_MANAGEMENT_CLIENT_ID, AdminRoles.REALM_ADMIN));
 
             return realm;
         }
+    }
+
+    private Keycloak createAdminClient() {
+        return adminClientFactory.create()
+                .realm(testRealm.getName())
+                .clientId(CLIENT_ID)
+                .clientSecret(CLIENT_SECRET)
+                .grantType(OAuth2Constants.CLIENT_CREDENTIALS)
+                .autoClose()
+                .build();
     }
 
     private static class MTlsCertificatesEnabled implements CertificatesConfig {

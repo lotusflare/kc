@@ -34,7 +34,7 @@ function complexWorkflowStr(name: string): string {
   return `
     name: ${name}
     on: user_authenticated
-    if: "!has-role('realm-management/realm-admin')"
+    if: "not has-role(realm-management/realm-admin)"
     steps:
       - uses: notify-user
         after: "30"
@@ -145,7 +145,6 @@ test.describe.serial("Workflow CRUD", () => {
   });
 
   test("should delete workflow from list", async ({ page }) => {
-    console.log("Deleting workflow:", complexWorkflowNameCopy);
     await assertRowExists(page, complexWorkflowNameCopy);
     await clickRowKebabItem(page, complexWorkflowNameCopy, "Delete");
     await confirmModal(page);

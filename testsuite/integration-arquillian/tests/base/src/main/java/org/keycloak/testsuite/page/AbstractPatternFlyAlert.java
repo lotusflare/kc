@@ -35,9 +35,9 @@ import static org.keycloak.testsuite.util.UIUtils.getTextFromElement;
 import static org.keycloak.testsuite.util.UIUtils.isElementVisible;
 import static org.keycloak.testsuite.util.WaitUtils.PAGELOAD_TIMEOUT_MILLIS;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  *
@@ -45,11 +45,11 @@ import static org.junit.Assert.assertTrue;
  */
 @Deprecated
 public abstract class AbstractPatternFlyAlert {
-    public static final String ALERT_CLASS_NAME = "pf-v5-c-alert";
+    public static final String ALERT_CSS_SELECTOR = ".pf-v5-c-alert, .pf-v6-c-alert";
 
     protected final Logger log = Logger.getLogger(this.getClass());
 
-    @FindBy(className = ALERT_CLASS_NAME)
+    @FindBy(css = ALERT_CSS_SELECTOR)
     protected WebElement alertRoot;
 
     @Drone
@@ -68,7 +68,7 @@ public abstract class AbstractPatternFlyAlert {
     }
 
     private static void waitUntilDisplayedOrHidden(boolean displayed) {
-        ExpectedCondition condition = ExpectedConditions.visibilityOfElementLocated(By.className(ALERT_CLASS_NAME));
+        ExpectedCondition condition = ExpectedConditions.visibilityOfElementLocated(By.cssSelector(ALERT_CSS_SELECTOR));
         condition = displayed ? condition : ExpectedConditions.not(condition);
         new WebDriverWait(getCurrentDriver(), Duration.ofMillis(PAGELOAD_TIMEOUT_MILLIS)).until(condition);
     }
@@ -82,11 +82,11 @@ public abstract class AbstractPatternFlyAlert {
     }
 
     public void assertDisplayed() {
-        assertTrue("Alert should displayed", isDisplayed());
+        assertTrue(isDisplayed(), "Alert should displayed");
     }
 
     public void assertNotDisplayed() {
-        assertFalse("Alert shouldn't be displayed", isDisplayed());
+        assertFalse(isDisplayed(), "Alert shouldn't be displayed");
     }
 
     public void assertSuccess() {
@@ -95,7 +95,7 @@ public abstract class AbstractPatternFlyAlert {
 
     public void assertSuccess(String expectedText) {
         assertDisplayed();
-        assertTrue("Alert type should be success", isSuccess());
+        assertTrue(isSuccess(), "Alert type should be success");
         if (expectedText != null) assertEquals(expectedText, getText());
     }
 

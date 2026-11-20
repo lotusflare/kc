@@ -18,6 +18,7 @@ import jakarta.ws.rs.core.UriBuilder;
 import org.keycloak.common.util.KeyUtils;
 import org.keycloak.dom.saml.v2.assertion.NameIDType;
 import org.keycloak.dom.saml.v2.protocol.ArtifactResolveType;
+import org.keycloak.dom.saml.v2.protocol.ExtensionsType;
 import org.keycloak.protocol.saml.SamlProtocol;
 import org.keycloak.protocol.saml.SamlService;
 import org.keycloak.protocol.saml.profile.util.Soap;
@@ -41,8 +42,8 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.util.EntityUtils;
 import org.w3c.dom.Document;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * This builder allows the SamlClient to handle a redirect or a POSTed form which contains an artifact (SAMLart)
@@ -63,6 +64,8 @@ public class HandleArtifactStepBuilder extends SamlDocumentStepBuilder<ArtifactR
 
     private Runnable beforeStepChecker;
     private Runnable afterStepChecker;
+
+    private ExtensionsType extensions = null;
 
     private final static Pattern artifactPattern = Pattern.compile("NAME=\"SAMLart\" VALUE=\"([A-Za-z0-9+=/]*)\"");
 
@@ -105,7 +108,12 @@ public class HandleArtifactStepBuilder extends SamlDocumentStepBuilder<ArtifactR
         this.afterStepChecker = checker;
         return this;
     }
-    
+
+    public HandleArtifactStepBuilder setExtensions(ExtensionsType extensions) {
+        this.extensions = extensions;
+        return this;
+    }
+
     /**
      * Builder method. Calling this method with "true" will add an assertion to verify that the returned method was a redirect
      * @param verifyRedirect set true to verify redirect
@@ -170,6 +178,11 @@ public class HandleArtifactStepBuilder extends SamlDocumentStepBuilder<ArtifactR
         NameIDType nameIDType = new NameIDType();
         nameIDType.setValue(issuer);
         artifactResolve.setIssuer(nameIDType);
+
+        if (extensions != null) {
+            artifactResolve.setExtensions(extensions);
+        }
+
         String artifact = getArtifactFromResponse(currentResponse);
         if (storeArtifact != null) storeArtifact.set(artifact);
         artifactResolve.setArtifact(artifact);
@@ -234,7 +247,7 @@ public class HandleArtifactStepBuilder extends SamlDocumentStepBuilder<ArtifactR
         String form = EntityUtils.toString(currentResponse.getEntity());
 
         Matcher m = artifactPattern.matcher(form);
-        assertTrue("Can't find artifact in " + form, m.find());
+        assertTrue(m.find(), "Can't find artifact in " + form);
         return m.group(1);
     }
 

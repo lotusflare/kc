@@ -18,7 +18,6 @@
 package org.keycloak.models.jpa;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -30,6 +29,8 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.ModelException;
+import org.keycloak.models.ModelValidationException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleContainerModel;
 import org.keycloak.models.RoleModel;
@@ -38,6 +39,11 @@ import org.keycloak.models.jpa.entities.RoleAttributeEntity;
 import org.keycloak.models.jpa.entities.RoleEntity;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.utils.StreamsUtil;
+
+import static java.util.Optional.ofNullable;
+
+import static org.keycloak.common.util.CollectionUtil.collectionEquals;
+import static org.keycloak.utils.StringUtil.isBlank;
 
 /**
  * @author <a href="mailto:bill@burkecentral.com">Bill Burke</a>
@@ -87,12 +93,17 @@ public class RoleAdapter implements RoleModel, JpaModel<RoleEntity> {
 
     @Override
     public void setName(String name) {
+        if (isBlank(name)) {
+            throw new ModelException("Role name cannot be null or empty");
+        }
         role.setName(name);
     }
 
     @Override
     public boolean isComposite() {
-        return getChildRoles().findAny().isPresent();
+        return StreamsUtil.closing(em.createNamedQuery("getChildRoles", RoleEntity.class)
+                .setMaxResults(1)
+                .setParameter("parentRoleId", getId()).getResultStream()).findAny().isPresent();
     }
 
     @Override
@@ -114,7 +125,8 @@ public class RoleAdapter implements RoleModel, JpaModel<RoleEntity> {
 
     @Override
     public Stream<RoleModel> getCompositesStream() {
-        Stream<RoleModel> composites = getChildRoles().map(c -> new RoleAdapter(session, realm, em, c));
+        // look up the roles via the session to allow returning cached entries
+        Stream<RoleModel> composites = getChildRoles().map(c -> session.roles().getRoleById(realm, c.getId()));
         return composites.filter(Objects::nonNull);
     }
 
@@ -136,7 +148,23 @@ public class RoleAdapter implements RoleModel, JpaModel<RoleEntity> {
         return this.equals(role) || KeycloakModelUtils.searchFor(role, this, new HashSet<>());
     }
 
+    private void checkAttribute(String name, String value) {
+        if (name == null) {
+            throw new ModelValidationException("Attribute name must not be null");
+        }
+        if (name.length() > RoleAttributeEntity.NAME_MAX_LENGTH) {
+            throw new ModelValidationException("Attribute name must not exceed " + RoleAttributeEntity.NAME_MAX_LENGTH + " characters");
+        }
+        if (value == null) {
+            throw new ModelValidationException("Attribute value must not be null");
+        }
+        if (value.length() > RoleAttributeEntity.VALUE_MAX_LENGTH) {
+            throw new ModelValidationException("Attribute value must not exceed " + RoleAttributeEntity.VALUE_MAX_LENGTH + " characters");
+        }
+    }
+
     private void persistAttributeValue(String name, String value) {
+        checkAttribute(name, value);
         RoleAttributeEntity attr = new RoleAttributeEntity();
         attr.setId(KeycloakModelUtils.generateId());
         attr.setName(name);
@@ -148,15 +176,57 @@ public class RoleAdapter implements RoleModel, JpaModel<RoleEntity> {
 
     @Override
     public void setSingleAttribute(String name, String value) {
-        setAttribute(name, Collections.singletonList(value));
+        checkAttribute(name, value);
+        boolean found = false;
+        List<RoleAttributeEntity> toRemove = new ArrayList<>();
+        for (RoleAttributeEntity attr : role.getAttributes()) {
+            if (attr.getName().equals(name)) {
+                if (!found) {
+                    attr.setValue(value);
+                    found = true;
+                } else {
+                    toRemove.add(attr);
+                }
+            }
+        }
+
+        for (RoleAttributeEntity attr : toRemove) {
+            em.remove(attr);
+            role.getAttributes().remove(attr);
+        }
+
+        if (!found) {
+            persistAttributeValue(name, value);
+        }
     }
 
     @Override
     public void setAttribute(String name, List<String> values) {
+        if (name == null) {
+            throw new ModelValidationException("Attribute name must not be null");
+        }
+        if (name.length() > RoleAttributeEntity.NAME_MAX_LENGTH) {
+            throw new ModelValidationException("Attribute name must not exceed " + RoleAttributeEntity.NAME_MAX_LENGTH + " characters");
+        }
+
+        List<String> current = getAttributes().getOrDefault(name, List.of());
+
+        if (collectionEquals(current, ofNullable(values).orElse(List.of()))) {
+            return;
+        }
+
+        if (values != null && !values.isEmpty()) {
+            for (String value : values) {
+                checkAttribute(name, value);
+            }
+        }
+
         removeAttribute(name);
 
-        for (String value : values) {
-            persistAttributeValue(name, value);
+        if (values != null) {
+            for (String value : values) {
+                persistAttributeValue(name, value);
+            }
         }
     }
 

@@ -18,8 +18,10 @@ package org.keycloak.models;
 
 import java.io.Serializable;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.keycloak.common.Profile;
 import org.keycloak.common.Profile.Feature;
@@ -58,7 +60,10 @@ public class IdentityProviderModel implements Serializable {
     public static final String SEARCH = "search";
     public static final String SYNC_MODE = "syncMode";
     public static final String MIN_VALIDITY_TOKEN = "minValidityToken";
-	public static final String SHOW_IN_ACCOUNT_CONSOLE = "showInAccountConsole";
+    public static final String FEDERATED_CLIENT_ASSERTION_MAX_EXPIRATION = "fedClientAssertionMaxExp";
+    public static final String SHOW_IN_ACCOUNT_CONSOLE = "showInAccountConsole";
+    public static final String STORE_TOKEN_IN_SESSION = "storeTokenInSession";
+    public static final String ALLOW_ADMIN_ROLE_MAPPING = "allowAdminRoleMapping";
     public static final int DEFAULT_MIN_VALIDITY_TOKEN = 5;
 
     private String internalId;
@@ -93,7 +98,7 @@ public class IdentityProviderModel implements Serializable {
 
     private String postBrokerLoginFlowId;
 
-    private String organizationId;
+    private Set<String> organizationIds = new LinkedHashSet<>();
 
     private String displayName;
 
@@ -125,7 +130,7 @@ public class IdentityProviderModel implements Serializable {
             this.addReadTokenRoleOnCreate = model.addReadTokenRoleOnCreate;
             this.firstBrokerLoginFlowId = model.getFirstBrokerLoginFlowId();
             this.postBrokerLoginFlowId = model.getPostBrokerLoginFlowId();
-            this.organizationId = model.getOrganizationId();
+            this.organizationIds = new LinkedHashSet<>(model.getOrganizationIds());
             this.displayIconClasses = model.getDisplayIconClasses();
             this.hideOnLogin = model.isHideOnLogin();
         }
@@ -165,6 +170,17 @@ public class IdentityProviderModel implements Serializable {
 
     public Boolean isStoreToken() {
         return this.storeToken;
+    }
+
+    public boolean isStoreTokenInSession() {
+        String isStoreTokenInSession = getConfig().get(STORE_TOKEN_IN_SESSION);
+        return Profile.isFeatureEnabled(Feature.IDENTITY_BROKERING_API_V2) && isStoreTokenInSession != null
+                ? Boolean.parseBoolean(isStoreTokenInSession)
+                : true; // true by default for backwards compatibility
+    }
+
+    public void setStoreTokenInSession(boolean storeToken) {
+        setBooleanConfig(STORE_TOKEN_IN_SESSION, storeToken);
     }
 
     public void setStoreToken(Boolean storeToken) {
@@ -241,12 +257,33 @@ public class IdentityProviderModel implements Serializable {
         return displayIconClasses;
     }
 
-    public String getOrganizationId() {
-        return this.organizationId;
+    public Set<String> getOrganizationIds() {
+        return this.organizationIds;
     }
 
+    public void setOrganizationIds(Set<String> organizationIds) {
+        this.organizationIds = organizationIds != null ? organizationIds : new LinkedHashSet<>();
+    }
+
+    public boolean hasOrganization() {
+        return !organizationIds.isEmpty();
+    }
+
+    public boolean isLinkedToOrganization(String orgId) {
+        return organizationIds.contains(orgId);
+    }
+
+    @Deprecated(forRemoval = true, since = "26.8")
+    public String getOrganizationId() {
+        return organizationIds.isEmpty() ? null : organizationIds.iterator().next();
+    }
+
+    @Deprecated(forRemoval = true, since = "26.8")
     public void setOrganizationId(String organizationId) {
-        this.organizationId = organizationId;
+        this.organizationIds = new LinkedHashSet<>();
+        if (organizationId != null) {
+            this.organizationIds.add(organizationId);
+        }
     }
 
     /**
@@ -257,6 +294,22 @@ public class IdentityProviderModel implements Serializable {
      * @param realm the realm
      */
     public void validate(RealmModel realm) {
+    }
+
+    /**
+     * Whether a masked {@code clientSecret} from an admin update may be replaced with the
+     * already-stored secret. Sub-classes (typically provider-specific configs from
+     * {@code IdentityProviderFactory#createConfig()}) override this to reject reuse when
+     * fields that determine where/how the secret is sent have changed.
+     * <p>
+     * Callers should invoke this on the typed model from {@code createConfig()} /
+     * {@code RepresentationToModel}, not on a cached plain {@link IdentityProviderModel}.
+     *
+     * @param other the other model to compare destination/auth fields against (usually the stored IdP)
+     * @return {@code true} if the stored secret may be reused; default allows reuse
+     */
+    public boolean canReuseMaskedClientSecret(IdentityProviderModel other) {
+        return true;
     }
 
     public IdentityProviderSyncMode getSyncMode() {
@@ -372,6 +425,22 @@ public class IdentityProviderModel implements Serializable {
         return DEFAULT_MIN_VALIDITY_TOKEN;
     }
 
+    public int getFederatedClientAssertionMaxExpiration() {
+        String clientAssertionMaxExpirationTime = getConfig().get(FEDERATED_CLIENT_ASSERTION_MAX_EXPIRATION);
+        if (clientAssertionMaxExpirationTime == null || clientAssertionMaxExpirationTime.isEmpty()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(clientAssertionMaxExpirationTime);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    public void setFederatedClientAssertionMaxExpiration(int clientAssertionMaxExpiration) {
+        getConfig().put(FEDERATED_CLIENT_ASSERTION_MAX_EXPIRATION, String.valueOf(clientAssertionMaxExpiration));
+    }
+
     @Override
     public int hashCode() {
         int hash = 5;
@@ -386,6 +455,14 @@ public class IdentityProviderModel implements Serializable {
         if (!(obj instanceof IdentityProviderModel)) return false;
         return Objects.equals(getInternalId(), ((IdentityProviderModel) obj).getInternalId()) &&
                Objects.equals(getAlias(), ((IdentityProviderModel) obj).getAlias());
+    }
+
+    public boolean isAllowAdminRoleMapping() {
+        return getBooleanConfig(ALLOW_ADMIN_ROLE_MAPPING);
+    }
+
+    public void setAllowAdminRoleMapping(boolean allow) {
+        setBooleanConfig(ALLOW_ADMIN_ROLE_MAPPING, allow);
     }
 
     private boolean getBooleanConfig(String key) {

@@ -37,8 +37,6 @@ import org.keycloak.protocol.oidc.mappers.OIDCAttributeMapperHelper;
 import org.keycloak.provider.ProviderConfigProperty;
 import org.keycloak.utils.JsonUtils;
 
-import org.apache.commons.collections4.ListUtils;
-
 /**
  * Allows adding user properties to the credential subject
  *
@@ -88,6 +86,9 @@ public class OID4VCUserAttributeMapper extends OID4VCMapper {
     public void setClaim(Map<String, Object> claims, UserSessionModel userSessionModel) {
         String claimName = mapperModel.getConfig().get(CLAIM_NAME);
         String userAttribute = mapperModel.getConfig().get(USER_ATTRIBUTE_KEY);
+        if (claimName == null && userAttribute == null) {
+            return;
+        }
         boolean aggregateAttributes = Optional.ofNullable(mapperModel.getConfig().get(AGGREGATE_ATTRIBUTES_KEY))
                 .map(Boolean::parseBoolean).orElse(false);
         Collection<String> attributes =
@@ -96,7 +97,7 @@ public class OID4VCUserAttributeMapper extends OID4VCMapper {
         attributes.removeAll(Collections.singleton(null));
         if (!attributes.isEmpty()) {
             JsonUtils.mapClaim(
-                    JsonUtils.splitClaimPath(claimName),
+                    JsonUtils.splitClaimPath(Optional.ofNullable(claimName).orElse(userAttribute)),
                     String.join(",", attributes),
                     claims,
                     false
@@ -139,11 +140,38 @@ public class OID4VCUserAttributeMapper extends OID4VCMapper {
     }
 
     @Override
+    protected String resolveClaimName(ProtocolMapperModel mapperModel) {
+        Map<String, String> config = mapperModel.getConfig();
+        if (config == null) {
+            return null;
+        }
+
+        return Optional.ofNullable(config.get(CLAIM_NAME)).orElse(config.get(USER_ATTRIBUTE_KEY));
+    }
+
+    @Override
     public List<String> getMetadataAttributePath() {
         String claimName = mapperModel.getConfig().get(CLAIM_NAME);
-        final String userAttributeName = mapperModel.getConfig().get(USER_ATTRIBUTE_KEY);
+        String userAttributeName = mapperModel.getConfig().get(USER_ATTRIBUTE_KEY);
+
         // Split claim name into path segments for metadata endpoint.
-        final List<String> claimPath = Optional.ofNullable(claimName).map(JsonUtils::splitClaimPath).orElse(List.of(userAttributeName));
-        return ListUtils.union(getAttributePrefix(), claimPath);
+        final List<String> claimPath = Optional.ofNullable(claimName)
+                .map(JsonUtils::splitClaimPath)
+                .orElse(Optional.ofNullable(userAttributeName)
+                        .map(List::of)
+                        .orElse(Collections.emptyList()));
+        if (claimPath.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return prefixMetadataAttributePath(claimPath);
+    }
+
+    @Override
+    protected List<String> getClaimLookupPath() {
+        String claimName = resolveClaimName(mapperModel);
+        if (claimName == null) {
+            return Collections.emptyList();
+        }
+        return JsonUtils.splitClaimPath(claimName);
     }
 }

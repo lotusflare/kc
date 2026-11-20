@@ -38,6 +38,7 @@ import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
 import org.keycloak.testframework.crypto.CryptoHelper;
 import org.keycloak.testframework.realm.ManagedRealm;
 import org.keycloak.testframework.util.ApiUtil;
+import org.keycloak.tests.suites.DatabaseTest;
 import org.keycloak.utils.StringUtil;
 
 import org.junit.jupiter.api.Test;
@@ -96,6 +97,7 @@ public class GeneratedRsaKeyProviderTest {
     }
 
     @Test
+    @DatabaseTest
     public void largeKeysizeForSig() throws Exception {
         largeKeysize(GeneratedRsaKeyProviderFactory.ID, KeyUse.SIG);
     }
@@ -139,6 +141,7 @@ public class GeneratedRsaKeyProviderTest {
     }
 
     @Test
+    @DatabaseTest
     public void updatePriorityForEnc() throws Exception {
         updatePriority(GeneratedRsaEncKeyProviderFactory.ID, KeyUse.ENC);
     }
@@ -175,6 +178,7 @@ public class GeneratedRsaKeyProviderTest {
     }
 
     @Test
+    @DatabaseTest
     public void updateKeysizeForSig() throws Exception {
         updateKeysize(GeneratedRsaKeyProviderFactory.ID, KeyUse.SIG);
     }

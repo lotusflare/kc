@@ -68,7 +68,7 @@ The Keycloak CR has first-class citizen configuration options for telemetry. The
 
 [source,yaml]
 ----
-apiVersion: k8s.keycloak.org/v2alpha1
+apiVersion: k8s.keycloak.org/v2beta1
 kind: Keycloak
 metadata:
   name: example-kc
@@ -83,9 +83,40 @@ spec:
 
 These fields should reflect a 1:1 association with `telemetry-*` server options.
 
+=== Enable all OpenTelemetry components
+To enable OpenTelemetry metrics, logs, and traces, you can configure the Keycloak CR as follows:
+
+WARNING: OpenTelemetry Logs and Metrics are preview/experimental features.
+
+[source,yaml]
+----
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: example-kc
+spec:
+  features:
+    enabled:
+      - opentelemetry-logs
+      - opentelemetry-metrics
+  telemetry:
+    endpoint: http://my-telemetry:4317
+    serviceName: my-best-keycloak-telemetry
+    protocol: grpc
+  tracing:
+    enabled: true
+  additionalOptions:
+    - name: telemetry-logs-enabled
+      value: "true"
+    - name: telemetry-metrics-enabled
+      value: "true"
+    - name: metrics-enabled
+      value: "true"
+----
+
 == Traces
 
-See the https://www.keycloak.org/observability/tracing[Root cause analysis with tracing guide].
+See the <@links.observability id="tracing" /> {section}.
 
 You can override the global OpenTelemetry settings via the Tracing options if you want to export traces to a different OpenTelemetry collector.
 
@@ -102,11 +133,15 @@ You can enable OpenTelemetry Logs via CLI as follows:
 
 <@kc.start parameters="--features=opentelemetry-logs --telemetry-logs-enabled=true"/>
 
-For more information on how to set up logging, see the https://www.keycloak.org/server/logging[Configuring Logging guide].
+For more information on how to set up logging, see the <@links.server id="logging" />.
 
 === Log level
 By default, all log levels are exported by {project_name}.
 You can optionally configure the most verbose log level to be exported via the `telemetry-logs-level` option.
+
+The `telemetry-logs-level` option filters which logs are exported to OpenTelemetry, while `log-level` and `log-level-<category>` control which logs {project_name} generates.
+
+The telemetry filter is applied to already-generated logs, so setting `telemetry-logs-level=DEBUG` will not export `DEBUG` logs if `log-level=WARN`.
 
 For example, if you want only to export `WARN` and `ERROR` logs, you can change the log level via the CLI as follows:
 
@@ -136,7 +171,7 @@ You can enable the OpenTelemetry Metrics via CLI as follows:
 
 NOTE: Metrics (`metrics-enabled`) needs to be enabled as well
 
-For more information on how to set up metrics, see the configuration options below or visit the https://www.keycloak.org/observability/configuration-metrics[Gaining insights with metrics guide].
+For more information on how to set up metrics, see the configuration options below or visit the <@links.observability id="configuration-metrics" />.
 
 === Request headers
 As stated for the general configuration of headers, you can configure custom request headers that will be used when exporting metrics.

@@ -18,13 +18,11 @@
 package org.keycloak.quarkus.runtime.cli;
 
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.util.Map;
-import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -35,13 +33,13 @@ import org.keycloak.cookie.CookieType;
 import org.keycloak.quarkus.runtime.Environment;
 import org.keycloak.quarkus.runtime.KeycloakMain;
 import org.keycloak.quarkus.runtime.cli.command.AbstractAutoBuildCommand;
-import org.keycloak.quarkus.runtime.cli.command.AbstractCommand;
+import org.keycloak.quarkus.runtime.cli.command.Build;
 import org.keycloak.quarkus.runtime.configuration.AbstractConfigurationTest;
 import org.keycloak.quarkus.runtime.configuration.Configuration;
-import org.keycloak.quarkus.runtime.configuration.KeycloakConfigSourceProvider;
 import org.keycloak.quarkus.runtime.configuration.PersistedConfigSource;
+import org.keycloak.quarkus.runtime.configuration.mappers.HttpPropertyMappers;
+import org.keycloak.quarkus.runtime.configuration.mappers.ManagementPropertyMappers;
 
-import io.smallrye.config.SmallRyeConfig;
 import org.apache.commons.io.FileUtils;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -62,74 +60,8 @@ import static org.junit.Assert.assertTrue;
 
 public class PicocliTest extends AbstractConfigurationTest {
 
-    // TODO: could utilize CLIResult
-    private class NonRunningPicocli extends Picocli {
-
-        final StringWriter err = new StringWriter();
-        final StringWriter out = new StringWriter();
-        SmallRyeConfig config;
-        int exitCode = Integer.MAX_VALUE;
-        boolean reaug;
-        private Properties buildProps;
-
-        String getErrString() {
-            return normalize(err);
-        }
-
-        // normalize line endings - TODO: could also normalize non-printable chars
-        // but for now those are part of the expected output
-        String normalize(StringWriter writer) {
-            return System.lineSeparator().equals("\n") ? writer.toString()
-                    : writer.toString().replace(System.lineSeparator(), "\n");
-        }
-
-        String getOutString() {
-            return normalize(out);
-        }
-
-        @Override
-        public PrintWriter getErrWriter() {
-            return new PrintWriter(err, true);
-        }
-
-        @Override
-        public PrintWriter getOutWriter() {
-            return new PrintWriter(out, true);
-        }
-
-        @Override
-        public void exit(int exitCode) {
-            this.exitCode = exitCode;
-        }
-
-        @Override
-        public void start() {
-            // skip
-        }
-
-        @Override
-        public void initConfig(AbstractCommand command) {
-            KeycloakConfigSourceProvider.reload();
-            boolean checkBuild = Environment.isRebuildCheck();
-            super.initConfig(command);
-            if (!checkBuild && PersistedConfigSource.getInstance().getConfigValueProperties().isEmpty()) {
-                System.getProperties().remove(Environment.KC_CONFIG_REBUILD_CHECK);
-            }
-            config = Configuration.getConfig();
-        }
-
-        @Override
-        public void build() throws Throwable {
-            reaug = true;
-            this.buildProps = getNonPersistedBuildTimeOptions();
-        }
-
-    };
-
     NonRunningPicocli pseudoLaunch(String... args) {
-        NonRunningPicocli nonRunningPicocli = new NonRunningPicocli();
-        KeycloakMain.main(args, nonRunningPicocli);
-        return nonRunningPicocli;
+        return new NonRunningPicocli().launch(args);
     }
 
     private void assertError(NonRunningPicocli picocli, String message) {
@@ -159,6 +91,8 @@ public class PicocliTest extends AbstractConfigurationTest {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
         assertFalse(nonRunningPicocli.getOutString(), nonRunningPicocli.getOutString().toUpperCase().contains("WARN"));
         assertFalse(nonRunningPicocli.getOutString(), nonRunningPicocli.getOutString().toUpperCase().contains("ERROR"));
+        onAfter();
+        assertFalse(Environment.isDevProfile());
     }
 
     @Test
@@ -166,15 +100,15 @@ public class PicocliTest extends AbstractConfigurationTest {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
         assertEquals("1h",
-                nonRunningPicocli.config.getConfigValue("quarkus.http.ssl.certificate.reload-period").getValue());
+                nonRunningPicocli.config.getConfigValue(HttpPropertyMappers.TLS_PREFIX + "reload-period").getValue());
         assertEquals("1h",
-                nonRunningPicocli.config.getConfigValue("quarkus.management.ssl.certificate.reload-period").getValue());
+                nonRunningPicocli.config.getConfigValue(ManagementPropertyMappers.MGMT_TLS_PREFIX + "reload-period").getValue());
 
         onAfter();
         nonRunningPicocli = pseudoLaunch("start-dev", "--https-certificates-reload-period=-1");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertNull(nonRunningPicocli.config.getConfigValue("quarkus.http.ssl.certificate.reload-period").getValue());
-        assertNull(nonRunningPicocli.config.getConfigValue("quarkus.management.ssl.certificate.reload-period").getValue());
+        assertNull(nonRunningPicocli.config.getConfigValue(HttpPropertyMappers.TLS_PREFIX + "reload-period").getValue());
+        assertNull(nonRunningPicocli.config.getConfigValue(ManagementPropertyMappers.MGMT_TLS_PREFIX + "reload-period").getValue());
     }
 
     @Test
@@ -182,18 +116,165 @@ public class PicocliTest extends AbstractConfigurationTest {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
         assertEquals("1h",
-                nonRunningPicocli.config.getConfigValue("quarkus.management.ssl.certificate.reload-period").getValue());
+                nonRunningPicocli.config.getConfigValue(ManagementPropertyMappers.MGMT_TLS_PREFIX + "reload-period").getValue());
 
         onAfter();
         nonRunningPicocli = pseudoLaunch("start-dev", "--https-management-certificates-reload-period=-1");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertNull(nonRunningPicocli.config.getConfigValue("quarkus.management.ssl.certificate.reload-period").getValue());
+        assertNull(nonRunningPicocli.config.getConfigValue(ManagementPropertyMappers.MGMT_TLS_PREFIX + "reload-period").getValue());
 
         onAfter();
         nonRunningPicocli = pseudoLaunch("start-dev", "--https-certificates-reload-period=5m");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
         assertEquals("5m",
-                nonRunningPicocli.config.getConfigValue("quarkus.management.ssl.certificate.reload-period").getValue());
+                nonRunningPicocli.config.getConfigValue(ManagementPropertyMappers.MGMT_TLS_PREFIX + "reload-period").getValue());
+    }
+
+    @Test
+    public void testPemTakesPrecedenceOverKeystore() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-certificate-file=/cert.pem", "--https-certificate-key-file=/key.pem",
+                "--https-key-store-file=server.p12", "--https-key-store-password=pass");
+        assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
+        assertEquals("/cert.pem",
+                nonRunningPicocli.config.getConfigValue(HttpPropertyMappers.TLS_PREFIX + "key-store.pem.default.cert").getValue());
+        assertNull(nonRunningPicocli.config.getConfigValue(HttpPropertyMappers.TLS_PREFIX + "key-store.p12.path").getValue());
+    }
+
+    @Test
+    public void testPemTakesPrecedenceOverKeystoreWithUnrecognizedExtension() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-certificate-file=/cert.pem", "--https-certificate-key-file=/key.pem",
+                "--https-key-store-file=legacy.ks", "--https-key-store-password=pass");
+        assertNoError(nonRunningPicocli);
+    }
+
+    @Test
+    public void testPemRejectedInFipsMode() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-certificate-file=/cert.pem", "--https-certificate-key-file=/key.pem",
+                "--fips-mode=strict");
+        assertError(nonRunningPicocli, "PEM certificates are not supported in strict FIPS mode");
+        assertError(nonRunningPicocli, "https-key-store-file");
+    }
+
+    @Test
+    public void testPemAcceptedInFipsNonStrictMode() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-certificate-file=/cert.pem", "--https-certificate-key-file=/key.pem",
+                "--fips-mode=non-strict");
+        assertNoError(nonRunningPicocli);
+    }
+
+    @Test
+    public void testValidationWorksWithEnvVars() {
+        putEnvVars(Map.of(
+                "KC_HTTPS_CERTIFICATE_FILE", "/cert.pem",
+                "KC_HTTPS_CERTIFICATE_KEY_FILE", "/key.pem",
+                "KC_FIPS_MODE", "strict"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "PEM certificates are not supported in strict FIPS mode");
+    }
+
+    @Test
+    public void testTrustStorePasswordRequiredForPkcs12() {
+        putEnvVar("KC_HTTPS_TRUST_STORE_FILE", "truststore.p12");
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "No trust store password provided");
+    }
+
+    @Test
+    public void testTrustStorePasswordNotRequiredForBcfks() {
+        putEnvVars(Map.of(
+                "KC_HTTPS_TRUST_STORE_FILE", "truststore.bcfks",
+                "KC_HTTPS_TRUST_STORE_TYPE", "BCFKS"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertNoError(nonRunningPicocli);
+    }
+
+    @Test
+    public void testManagementPemRejectedInFipsMode() {
+        putEnvVars(Map.of(
+                "KC_HTTPS_MANAGEMENT_CERTIFICATE_FILE", "/mgmt-cert.pem",
+                "KC_HTTPS_MANAGEMENT_CERTIFICATE_KEY_FILE", "/mgmt-key.pem",
+                "KC_FIPS_MODE", "strict"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "PEM certificates are not supported in strict FIPS mode");
+        assertError(nonRunningPicocli, "https-management-key-store-file");
+    }
+
+    @Test
+    public void testManagementTrustStorePasswordRequired() {
+        putEnvVars(Map.of(
+                "KC_HEALTH_ENABLED", "true",
+                "KC_HTTPS_MANAGEMENT_TRUST_STORE_FILE", "mgmt-trust.p12"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "No trust store password provided");
+        assertError(nonRunningPicocli, "https-management-trust-store-password");
+    }
+
+    @Test
+    public void testBcfksRequiresExplicitType() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-key-store-file=server.bcfks", "--https-key-store-password=pass");
+        assertError(nonRunningPicocli, "Unable to determine 'https-key-store-type' automatically");
+    }
+
+    @Test
+    public void testFipsStrictRejectsJksExtension() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-key-store-file=server.jks", "--https-key-store-password=pass",
+                "--fips-mode=strict");
+        assertError(nonRunningPicocli, "appears to be JKS based on its extension, but FIPS strict mode requires BCFKS");
+    }
+
+    @Test
+    public void testFipsStrictRejectsPkcs12Extension() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-key-store-file=server.p12", "--https-key-store-password=pass",
+                "--fips-mode=strict");
+        assertError(nonRunningPicocli, "appears to be PKCS12 based on its extension, but FIPS strict mode requires BCFKS");
+    }
+
+    @Test
+    public void testManagementKeystoreUnrecognizedExtension() {
+        putEnvVars(Map.of(
+                "KC_HEALTH_ENABLED", "true",
+                "KC_HTTPS_MANAGEMENT_KEY_STORE_FILE", "mgmt.ks"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "Unable to determine 'https-management-key-store-type' automatically");
+    }
+
+    @Test
+    public void testKeystoreWithPemTypeRejected() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-key-store-file=server.p12", "--https-key-store-type=PEM", "--https-key-store-password=pass");
+        assertError(nonRunningPicocli, "'https-key-store-type' cannot be set to 'PEM'");
+    }
+
+    @Test
+    public void testOrphanedPemPasswordRejected() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev",
+                "--https-key-store-file=server.p12", "--https-key-store-password=pass",
+                "--https-certificate-key-file-password=orphaned");
+        assertError(nonRunningPicocli, "'https-certificate-key-file-password' is set, but no PEM certificate is configured");
+    }
+
+    @Test
+    public void testMgmtOrphanedPemPasswordRejected() {
+        putEnvVars(Map.of(
+                "KC_HEALTH_ENABLED", "true",
+                "KC_HTTPS_MANAGEMENT_KEY_STORE_FILE", "mgmt.p12",
+                "KC_HTTPS_MANAGEMENT_KEY_STORE_PASSWORD", "pass",
+                "KC_HTTPS_MANAGEMENT_CERTIFICATE_KEY_FILE_PASSWORD", "orphaned"
+        ));
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertError(nonRunningPicocli, "'https-management-certificate-key-file-password' is set, but no PEM certificate is configured");
     }
 
     @Test
@@ -278,6 +359,14 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
         assertThat(nonRunningPicocli.getErrString(),
                 containsString("'xyz' is an unrecognized feature, it should be one of"));
+        onAfter();
+
+        // near-match should suggest similar features
+        nonRunningPicocli = pseudoLaunch("build", "--features", "tokn-exchang");
+        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getErrString(),
+                containsString("'tokn-exchang' is an unrecognized feature. Did you mean:"));
+        assertThat(nonRunningPicocli.getErrString(), containsString("token-exchange"));
     }
 
     @Test
@@ -299,7 +388,7 @@ public class PicocliTest extends AbstractConfigurationTest {
                 containsString(Help.defaultColorScheme(nonRunningPicocli.getColorMode())
                         .errorText("Unknown option: '--db-pasword'").toString()));
         assertThat(nonRunningPicocli.getErrString(), containsString(
-                "Possible solutions: --db-url, --db-url-host, --db-url-database, --db-url-port, --db-url-properties, --db-username, --db-password, --db-schema, --db-pool-initial-size, --db-pool-min-size, --db-pool-max-size, --db-pool-max-lifetime, --db-debug-jpql, --db-log-slow-queries-threshold, --db-driver, --db"));
+                "--db-password, --db-password-<datasource>, --db-mtls-key-store-password, --db-tls-trust-store-password, --db-mtls-key-store-password-<datasource>, --db-tls-trust-store-password-<datasource>, --db"));
     }
 
     @Test
@@ -327,12 +416,33 @@ public class PicocliTest extends AbstractConfigurationTest {
             assertThat(nonRunningPicocli.getOutString(), not(containsString("kc.something")));
         });
     }
+    
+    @Test
+    public void testShowConfigCommandHidesSecondaryMappedVaultPassword() {
+        putEnvVar("KC_SPI_VAULT__KEYSTORE__PASS", "mapped-vault-secret");
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("show-config");
+        assertThat(nonRunningPicocli.getOutString(), not(containsString("mapped-vault-secret")));
+    }
+    
+    @Test
+    public void testUnknownSpiOptionMasked() {
+        putEnvVar("KC_SPI_CUSTOM__ID__SECRET", "custom-secret");
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("show-config");
+        assertThat(nonRunningPicocli.getOutString(), not(containsString("custom-secret")));
+    }
+    
+    @Test
+    public void testShowConfigCommandHidesSecondaryMappedVaultPasswordLegacyFormat() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("show-config", "--spi-vault-keystore-pass=mapped-vault-secret");
+        assertThat(nonRunningPicocli.getOutString(), not(containsString("mapped-vault-secret")));
+    }
 
     @Test
     public void testShowConfigDisplaysPrimaryValue() {
         build("build", "--db=postgres");
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("show-config");
         assertThat(nonRunningPicocli.getOutString(), containsString("postgres (Persisted)"));
+        assertThat(nonRunningPicocli.getOutString(), not(containsString("null")));
     }
 
     @Test
@@ -372,6 +482,27 @@ public class PicocliTest extends AbstractConfigurationTest {
     }
 
     @Test
+    public void failOptimizedBeforeCommand() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("--optimized", "export", "--dir=data");
+        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getErrString(), containsString("Unknown option: '--optimized'"));
+    }
+
+    @Test
+    public void failPropertyMapperBeforeCommand() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("--dir=data", "export");
+        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getErrString(), containsString("Unknown option: '--dir'"));
+    }
+
+    @Test
+    public void failUnknownOptionBeforeCommand() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("--foobar", "export", "--dir=data");
+        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getErrString(), containsString("Unknown option: '--foobar'"));
+    }
+
+    @Test
     public void failIfOptimizedUsedForFirstStartupExport() {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("export", "--optimized", "--dir=data");
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
@@ -400,7 +531,38 @@ public class PicocliTest extends AbstractConfigurationTest {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev", "--hostname=name", "--http-enabled=true");
         assertEquals(AbstractAutoBuildCommand.REBUILT_EXIT_CODE, nonRunningPicocli.exitCode);
         assertTrue(nonRunningPicocli.reaug);
-        assertEquals("dev", nonRunningPicocli.buildProps.getProperty(org.keycloak.common.util.Environment.PROFILE));
+        assertEquals("dev", nonRunningPicocli.getBuildProps().getProperty(org.keycloak.common.util.Environment.PROFILE));
+    }
+
+    @Test
+    public void testBuildIgnoresPersistedOptionsWhenEnablingMappers() {
+        build("build", "--db=dev-file", "--metrics-enabled=true");
+
+        // metrics are not enabled for this build, so the options that depend on them must not be enabled by the persisted value
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("build", "--db=dev-file", "--http-metrics-histograms-enabled=true");
+        assertError(nonRunningPicocli, "Disabled option: '--http-metrics-histograms-enabled'. Available only when metrics are enabled");
+    }
+
+    @Test
+    public void testAutoBuildIgnoresPersistedOptionsWhenEnablingMappers() {
+        build("build", "--db=dev-file", "--metrics-enabled=true");
+
+        // the implicit build will not have metrics enabled, so the dependent option must not be enabled by the persisted value
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start", "--db=dev-file", "--http-enabled=true", "--hostname-strict=false", "--http-metrics-histograms-enabled=true");
+        assertError(nonRunningPicocli, "Disabled option: '--http-metrics-histograms-enabled'. Available only when metrics are enabled");
+    }
+
+    @Test
+    public void testBuildIgnoresPersistedFeatures() {
+        build("build", "--db=dev-file", "--features=token-exchange");
+
+        // the persisted features must not influence the artifacts selected for the new build
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("build", "--db=dev-file", "--features=token-exchange,client-admin-api:v2");
+        assertEquals(nonRunningPicocli.getErrString(), CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
+        assertTrue(nonRunningPicocli.reaug);
+        assertTrue(Profile.isFeatureEnabled(Profile.Feature.CLIENT_ADMIN_API_V2));
+        assertThat(System.getProperty(Build.QUARKUS_REMOVED_ARTIFACTS_PROPERTY),
+                not(containsString("io.quarkus:quarkus-hibernate-validator")));
     }
 
     /**
@@ -425,7 +587,7 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertEquals(nonRunningPicocli.getErrString(), code, nonRunningPicocli.exitCode);
         outChecker.accept(nonRunningPicocli.getOutString());
         onAfter();
-        addPersistedConfigValues((Map)nonRunningPicocli.buildProps);
+        addPersistedConfigValues((Map)nonRunningPicocli.getBuildProps());
         return nonRunningPicocli;
     }
 
@@ -481,7 +643,13 @@ public class PicocliTest extends AbstractConfigurationTest {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("export", "--db=dev-file", "--file=file");
         assertEquals(AbstractAutoBuildCommand.REBUILT_EXIT_CODE, nonRunningPicocli.exitCode);
         assertTrue(nonRunningPicocli.reaug);
-        assertEquals("prod", nonRunningPicocli.buildProps.getProperty(org.keycloak.common.util.Environment.PROFILE));
+        assertEquals("prod", nonRunningPicocli.getBuildProps().getProperty(org.keycloak.common.util.Environment.PROFILE));
+    }
+
+    @Test
+    public void testSyntheticValidationSkipped() {
+        NonRunningPicocli nonRunningPicocli = build("build", "--db=postgres");
+        assertFalse(nonRunningPicocli.getOutString(), nonRunningPicocli.getOutString().contains("kc.db"));
     }
 
     @Test
@@ -581,7 +749,7 @@ public class PicocliTest extends AbstractConfigurationTest {
         nonRunningPicocli = pseudoLaunch("start-dev", "--log=syslog", "--log-syslog-max-length=wrong");
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
         assertThat(nonRunningPicocli.getErrString(), containsString(
-                "Invalid value for option '--log-syslog-max-length': value wrong not in correct format (regular expression): [0-9]+[BbKkMmGgTtPpEeZzYy]?"));
+                "Invalid value for option '--log-syslog-max-length': No digits in memory size string"));
     }
 
     @Test
@@ -628,13 +796,56 @@ public class PicocliTest extends AbstractConfigurationTest {
     public void warnProviderChanged() {
         build("build", "--db=dev-file");
 
-        putEnvVar("KC_RUN_IN_CONTAINER", "true");
+        putEnvVar(Environment.KC_RUN_IN_CONTAINER, "true");
         String key = PersistedConfigSource.getInstance().getConfigValueProperties().keySet().stream().filter(k -> k.startsWith(Picocli.KC_PROVIDER_FILE_PREFIX)).findAny().orElseThrow();
         addPersistedConfigValues(Map.of(key, "1")); // change to a fake timestamp
 
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start", "--optimized", "--http-enabled=true", "--hostname-strict=false");
         assertEquals(nonRunningPicocli.getErrString(), CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
         assertTrue(nonRunningPicocli.getOutString().contains(Picocli.PROVIDER_TIMESTAMP_WARNING));
+    }
+    
+    @Test
+    public void testStartNotOptimizedProviderUnchanged() {
+        Path conf = Paths.get("src/test/resources/");
+        Path tmp = Paths.get("target/home-trunc-ts");
+        Environment.setHomeDir(tmp);
+        try {
+            FileUtils.copyDirectory(conf.toFile(), tmp.toFile());
+            
+            Path path = tmp.resolve("providers/some.jar");
+            
+            // make sure the last modified time has millis
+            if (Files.getLastModifiedTime(path).toMillis() % 1000 == 0) {
+                Files.setLastModifiedTime(path, FileTime.fromMillis(Files.getLastModifiedTime(path).toMillis() + 1));
+            }
+            
+            var nonRunningPicocli = build("build", "--db=dev-file");
+            var buildProps = (Map)nonRunningPicocli.getBuildProps();
+            
+            // after the build truncate - like docker or a zip
+            Files.setLastModifiedTime(path, FileTime.fromMillis(Files.getLastModifiedTime(path).toMillis() / 1000 * 1000));
+            
+Environment.setHomeDir(tmp);
+            nonRunningPicocli = pseudoLaunch("start", "--http-enabled=true", "--hostname-strict=false", "--db=dev-file");
+            
+            // start with no other changes should be fine
+            assertEquals(nonRunningPicocli.getErrString(), CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
+            assertFalse(nonRunningPicocli.getOutString().contains(Picocli.PROVIDER_TIMESTAMP_WARNING));
+
+            // start with non-optimized, now a rebuild is required
+            onAfter();
+            buildProps.remove(Configuration.KC_OPTIMIZED);
+            Environment.setHomeDir(tmp);
+            addPersistedConfigValues(buildProps);
+            Environment.setRebuildCheck(true);
+            nonRunningPicocli = pseudoLaunch("start", "--http-enabled=true", "--hostname-strict=false", "--db=dev-file");
+            assertEquals(nonRunningPicocli.getErrString(), AbstractAutoBuildCommand.REBUILT_EXIT_CODE, nonRunningPicocli.exitCode);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            Environment.setHomeDir(conf);
+        }
     }
 
     @Test
@@ -755,7 +966,26 @@ public class PicocliTest extends AbstractConfigurationTest {
     public void derivedPropertyUsage() {
         NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev", "--hostname=localhost", "--spi-hostname-v2-hostname=second-class");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertThat(nonRunningPicocli.getOutString(), containsString("Please use the first-class option `kc.hostname` instead of `kc.spi-hostname-v2-hostname`"));
+        assertThat(nonRunningPicocli.getOutString(), containsString("With the first-class option `kc.hostname` set, you should remove the usage of `kc.spi-hostname-v2-hostname`"));
+    }
+
+    @Test
+    public void quarkusPropertyInQuarkusPropertiesWarning() {
+        putEnvVar("QUARKUS_HTTP_PORT", "9090");
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev");
+        assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getOutString(),
+                containsString("Please use the first-class option `kc.http-port` instead of `quarkus.http.port`"));
+    }
+
+    @Test
+    public void quarkusPropertyInQuarkusPropertiesWarningWhenKcOptionSet() {
+        putEnvVar("QUARKUS_HTTP_PORT", "9090");
+        // When kc.http-port is explicitly set, should still warn about quarkus.http.port
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev", "--http-port=7070");
+        assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getOutString(),
+                containsString("With the first-class option `kc.http-port` set, you should remove the usage of `quarkus.http.port`"));
     }
 
     @Test
@@ -920,24 +1150,11 @@ public class PicocliTest extends AbstractConfigurationTest {
     }
 
     @Test
-    public void updateCommandValidation(){
-        NonRunningPicocli nonRunningPicocli = pseudoLaunch("update-compatibility","check");
-        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
-        assertThat(nonRunningPicocli.getErrString(), containsString("Missing required argument: --file"));
-    }
-
-    @Test
     public void testNoKcDirWarning() {
         putEnvVar("KC_DIR", "dir");
         putEnvVar("KC_LOG_LEVEL", "debug");
         var picocli = build("build", "--db=dev-file");
         assertFalse(picocli.getOutString(), picocli.getOutString().contains("kc.dir"));
-    }
-
-    @Test
-    public void testUpdatesFileValidation() {
-        NonRunningPicocli picocli = pseudoLaunch("update-compatibility","check", "--file=not-found");
-        assertTrue(picocli.getErrString().contains("Incorrect argument --file."));
     }
 
     @Test
@@ -1112,7 +1329,7 @@ public class PicocliTest extends AbstractConfigurationTest {
     public void httpOptimizedSerializers() {
         var nonRunningPicocli = pseudoLaunch("start-dev");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertExternalConfigNull("quarkus.rest.jackson.optimization.enable-reflection-free-serializers");
+        assertExternalConfig("quarkus.rest.jackson.optimization.enable-reflection-free-serializers", "false");
         onAfter();
 
         nonRunningPicocli = pseudoLaunch("start-dev", "--features=http-optimized-serializers");
@@ -1206,12 +1423,6 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertNoError(nonRunningPicocli);
         // the last is accepted
         assertExternalConfig("quarkus.otel.exporter.otlp.logs.headers", "Content-Language=de-DE");
-        onAfter();
-
-        // Hidden 'telemetry-logs-headers' takes precedence
-        nonRunningPicocli = pseudoLaunch("start-dev", "--features=opentelemetry-logs", "--telemetry-logs-enabled=true", "--telemetry-logs-headers=Overridden-by-me=yes", "--telemetry-logs-header-Authorization=Bearer asdlkfjadsflkj", "--telemetry-logs-header-Host=localhost:8080");
-        assertNoError(nonRunningPicocli);
-        assertExternalConfig("quarkus.otel.exporter.otlp.logs.headers", "Overridden-by-me=yes");
     }
 
     @Test
@@ -1244,29 +1455,18 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertNoError(nonRunningPicocli);
         // the last is accepted
         assertExternalConfig("quarkus.otel.exporter.otlp.metrics.headers", "Content-Language=de-DE");
-        onAfter();
-
-        // Hidden 'telemetry-metrics-headers' takes precedence
-        nonRunningPicocli = pseudoLaunch("start-dev", "--features=opentelemetry-metrics", "--telemetry-metrics-enabled=true", "--metrics-enabled=true", "--telemetry-metrics-headers=Overridden-by-me=yes", "--telemetry-metrics-header-Authorization=Bearer asdlkfjadsflkj", "--telemetry-metrics-header-Host=localhost:8080");
-        assertNoError(nonRunningPicocli);
-        assertExternalConfig("quarkus.otel.exporter.otlp.metrics.headers", "Overridden-by-me=yes");
     }
 
     @Test
-    public void tracingHiddenParentHeaders() {
+    public void tracingSyntheticParentHeaders() {
         var nonRunningPicocli = pseudoLaunch("start-dev", "--tracing-headers=Authorization=Bearer asdlkfjadsflkj");
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
-        assertThat(nonRunningPicocli.getErrString(), containsString("Disabled option: '--tracing-headers'. Available only when Tracing is enabled"));
+        assertThat(nonRunningPicocli.getErrString(), containsString("Unknown option: '--tracing-headers'"));
         onAfter();
 
         nonRunningPicocli = pseudoLaunch("start-dev", "--tracing-enabled=true", "--tracing-headers=Authorization=Bearer asdlkfjadsflkj");
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertExternalConfig("quarkus.otel.exporter.otlp.traces.headers", "Authorization=Bearer asdlkfjadsflkj");
-        onAfter();
-
-        nonRunningPicocli = pseudoLaunch("start-dev", "--tracing-enabled=true", "--tracing-headers=Authorization=Bearer asdlkfjadsflkj,Host=localhost:8080");
-        assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertExternalConfig("quarkus.otel.exporter.otlp.traces.headers", "Authorization=Bearer asdlkfjadsflkj,Host=localhost:8080");
+        assertExternalConfig("quarkus.otel.exporter.otlp.traces.headers", "");
     }
 
     @Test
@@ -1299,12 +1499,6 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
         // the last is accepted
         assertExternalConfig("quarkus.otel.exporter.otlp.traces.headers", "Content-Language=de-DE");
-        onAfter();
-
-        // Hidden 'tracing-headers' takes precedence
-        nonRunningPicocli = pseudoLaunch("start-dev", "--tracing-enabled=true", "--tracing-headers=Overridden-by-me=yes", "--tracing-header-Authorization=Bearer asdlkfjadsflkj", "--tracing-header-Host=localhost:8080");
-        assertEquals(CommandLine.ExitCode.OK, nonRunningPicocli.exitCode);
-        assertExternalConfig("quarkus.otel.exporter.otlp.traces.headers", "Overridden-by-me=yes");
     }
 
     @Test
@@ -1373,7 +1567,7 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertThat(nonRunningPicocli.getErrString(), containsString("Missing value for feature 'spiffe'"));
         onAfter();
 
-        // Non-existing
+        // Non-existing - no close match, falls back to full list
         nonRunningPicocli = pseudoLaunch("start-dev", "--feature-not-here=enabled");
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
         assertThat(nonRunningPicocli.getErrString(), containsString("'not-here' is an unrecognized feature, it should be one of"));
@@ -1390,6 +1584,13 @@ public class PicocliTest extends AbstractConfigurationTest {
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
         assertThat(nonRunningPicocli.getErrString(), containsString("'non-existing-feature' is an unrecognized feature, it should be one of"));
         assertThat(nonRunningPicocli.getErrString(), not(containsString("preview")));
+        onAfter();
+
+        // Near-match - should suggest similar features
+        nonRunningPicocli = pseudoLaunch("start-dev", "--feature-impersonaton=enabled");
+        assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
+        assertThat(nonRunningPicocli.getErrString(), containsString("'impersonaton' is an unrecognized feature. Did you mean:"));
+        assertThat(nonRunningPicocli.getErrString(), containsString("impersonation"));
         onAfter();
 
         // wrong value
@@ -1955,6 +2156,36 @@ public class PicocliTest extends AbstractConfigurationTest {
         KeycloakMain.main(new String[] {"tools", "windows-service"}, nonRunningPicocli);
         assertEquals(CommandLine.ExitCode.USAGE, nonRunningPicocli.exitCode);
         assertTrue(nonRunningPicocli.getErrString().contains("Unknown option"));
+    }
+
+    @Test
+    public void failPoolMaxSizeTooLowForJdbcPing() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start", "--db=postgres", "--db-pool-max-size=3", "--cache=ispn");
+        assertError(nonRunningPicocli, "db-pool-max-size");
+    }
+
+    @Test
+    public void failPoolMaxSizeTooLowForJdbcPingStack() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start", "--db=postgres", "--db-pool-max-size=3", "--cache=ispn");
+        assertError(nonRunningPicocli, "db-pool-max-size");
+    }
+
+    @Test
+    public void poolMaxSizeLowAllowedWithoutJdbcPing() {
+        NonRunningPicocli nonRunningPicocli = pseudoLaunch("start-dev", "--db-pool-max-size=3", "--cache=local");
+        assertNoError(nonRunningPicocli);
+    }
+
+    @Test
+    public void commandSuggestions() {
+        NonRunningPicocli nonRunningPicocli = new NonRunningPicocli() {
+            @Override
+            protected CommandMode getCommandMode() {
+                return CommandMode.UNIX;
+            }
+        };
+        KeycloakMain.main(new String[] {"strt"}, nonRunningPicocli);
+        assertTrue(nonRunningPicocli.getErrString().contains("Did you mean: kc.sh start or kc.sh start-dev or kc.sh bootstrap-admin?"));
     }
 
 }

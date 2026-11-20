@@ -20,12 +20,17 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
+import jakarta.ws.rs.core.Response;
+
+import org.keycloak.OAuth2Constants;
 import org.keycloak.broker.oidc.AbstractOAuth2IdentityProvider;
 import org.keycloak.broker.oidc.OAuth2IdentityProviderConfig;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
 import org.keycloak.broker.provider.IdentityBrokerException;
 import org.keycloak.models.IdentityProviderModel;
+import org.keycloak.representations.AccessTokenResponse;
 import org.keycloak.util.JsonSerialization;
+import org.keycloak.util.TokenUtil;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.Assert;
@@ -64,10 +69,37 @@ public class AbstractOAuth2IdentityProviderTest {
 		Assert.assertNull(tested.getJsonProperty(jsonNode, "nonexisting"));
 		Assert.assertNull(tested.getJsonProperty(jsonNode, "nullone"));
 		Assert.assertNull(tested.getJsonProperty(jsonNode, "emptyone"));
-		Assert.assertEquals(" ", tested.getJsonProperty(jsonNode, "blankone"));
+		Assert.assertEquals(null, tested.getJsonProperty(jsonNode, "blankone"));
 		Assert.assertEquals("my value", tested.getJsonProperty(jsonNode, "withvalue"));
 		Assert.assertEquals("true", tested.getJsonProperty(jsonNode, "withbooleanvalue"));
 		Assert.assertEquals("10", tested.getJsonProperty(jsonNode, "withnumbervalue"));
+	}
+
+	@Test
+	public void getJsonProperty_nullAndBlankInputs() throws IOException {
+		TestProvider tested = getTested();
+		JsonNode jsonNode = tested.asJsonNode("{\"data\":{\"id\":\"123\"}}");
+
+		Assert.assertNull(tested.getJsonProperty(null, "data.id"));
+		Assert.assertNull(tested.getJsonProperty(jsonNode, null));
+		Assert.assertNull(tested.getJsonProperty(jsonNode, "  "));
+	}
+
+	@Test
+	public void getJsonProperty_nestedPath() throws IOException {
+		TestProvider tested = getTested();
+
+		Assert.assertEquals("123", tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"id\":\"123\"}}"), "data.id"));
+		Assert.assertEquals("deep", tested.getJsonProperty(tested.asJsonNode("{\"a\":{\"b\":{\"c\":\"deep\"}}}"), "a.b.c"));
+		Assert.assertEquals("nested", tested.getJsonProperty(tested.asJsonNode("{\"data.id\":\"literal\",\"data\":{\"id\":\"nested\"}}"), "data.id"));
+		Assert.assertNull(tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"other\":\"val\"}}"), "data.id"));
+		Assert.assertNull(tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"id\":null}}"), "data.id"));
+		Assert.assertNull(tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"id\":\"\"}}"), "data.id"));
+		Assert.assertEquals("literal", tested.getJsonProperty(tested.asJsonNode("{\"data.id\":\"literal\"}"), "data\\.id"));
+		Assert.assertEquals("val", tested.getJsonProperty(tested.asJsonNode("{\"foo\":{\"bar.xyz\":\"val\"}}"), "foo.bar\\.xyz"));
+		Assert.assertNull(tested.getJsonProperty(tested.asJsonNode("{\"foo\":{\"bar.xyz\":\"val\"}}"), "foo.bar.xyz"));
+		Assert.assertEquals("true", tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"flag\":true}}"), "data.flag"));
+		Assert.assertEquals("42", tested.getJsonProperty(tested.asJsonNode("{\"data\":{\"num\":42}}"), "data.num"));
 	}
 
 	@Test(expected = IdentityBrokerException.class)
@@ -160,6 +192,17 @@ public class AbstractOAuth2IdentityProviderTest {
 		Assert.assertNull(response.getRefreshExpiresIn()); // Should return null, not throw NPE
 	}
 
+	@Test
+	public void buildTokenResponseDefaultsTokenTypeToBearer() {
+		AccessTokenResponse tokenResponse = new AccessTokenResponse();
+		tokenResponse.setToken("access-token");
+
+		try (Response response = getTested().buildTokenResponse(tokenResponse)) {
+			AccessTokenResponse result = (AccessTokenResponse) response.getEntity();
+			Assert.assertEquals(TokenUtil.TOKEN_TYPE_BEARER, result.getTokenType());
+		}
+	}
+
 	private OAuth2IdentityProviderConfig getConfig(final String autorizationUrl, final String defaultScope, final String clientId, final Boolean isLoginHint, final Boolean passMaxAge) {
 		IdentityProviderModel model = new IdentityProviderModel();
 		OAuth2IdentityProviderConfig config = new OAuth2IdentityProviderConfig(model);
@@ -175,6 +218,7 @@ public class AbstractOAuth2IdentityProviderTest {
 
 		public TestProvider(OAuth2IdentityProviderConfig config) {
 			super(null, config);
+            config.setEnabled(true);
 		}
 
 		@Override
@@ -185,6 +229,10 @@ public class AbstractOAuth2IdentityProviderTest {
 		protected BrokeredIdentityContext doGetFederatedIdentity(String accessToken) {
 			return new BrokeredIdentityContext(accessToken, getConfig());
 		};
+
+		private Response buildTokenResponse(AccessTokenResponse tokenResponse) {
+			return buildTokenResponse(null, null, null, null, tokenResponse, OAuth2Constants.ACCESS_TOKEN_TYPE);
+		}
 
 	};
 

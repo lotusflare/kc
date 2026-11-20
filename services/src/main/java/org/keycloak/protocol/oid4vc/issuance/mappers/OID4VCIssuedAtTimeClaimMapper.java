@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import org.keycloak.common.util.Time;
 import org.keycloak.models.KeycloakSession;
@@ -34,8 +35,11 @@ import org.keycloak.protocol.oid4vc.model.CredentialSubject;
 import org.keycloak.protocol.oid4vc.model.VerifiableCredential;
 import org.keycloak.provider.ProviderConfigProperty;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.jboss.logging.Logger;
+
+import static org.keycloak.OID4VCConstants.CLAIM_NAME_IAT;
+import static org.keycloak.OID4VCConstants.CLAIM_NAME_NBF;
+import static org.keycloak.VCFormat.MSO_MDOC;
 
 /**
  * Map issuance date to the credential, under the default claim name "iat"
@@ -46,6 +50,10 @@ import org.slf4j.LoggerFactory;
  * bearing other claims. Default is the value in the verifiable credential.
  * <p>
  * We will use the java.time.temporal.ChronoUnit enum values to help flatten down the time.
+ * <p>
+ * NOTE: For SD-JWT credentials, this mapper has no effect on `iat` and `exp` claims, which are
+ * always sourced from the normalized issuance and expiration date values computed by the Issuer
+ * Endpoint.
  *
  * @author <a href="mailto:francis.pouatcha@adorsys.com">Francis Pouatcha</a>
  */
@@ -62,7 +70,7 @@ public class OID4VCIssuedAtTimeClaimMapper extends OID4VCMapper {
     public static final String VALUE_SOURCE = "valueSource";
 
     private static final List<ProviderConfigProperty> CONFIG_PROPERTIES = new ArrayList<>();
-    private static final Logger log = LoggerFactory.getLogger(OID4VCIssuedAtTimeClaimMapper.class);
+    private static final Logger log = Logger.getLogger(OID4VCIssuedAtTimeClaimMapper.class);
 
     static {
         ProviderConfigProperty subjectPropertyNameConfig = new ProviderConfigProperty();
@@ -101,18 +109,30 @@ public class OID4VCIssuedAtTimeClaimMapper extends OID4VCMapper {
      */
     @Override
     public boolean includeInMetadata() {
-        return Optional.ofNullable(mapperModel.getConfig().get(CredentialScopeModel.INCLUDE_IN_METADATA))
+        return Optional.ofNullable(mapperModel.getConfig().get(CredentialScopeModel.VC_INCLUDE_IN_METADATA))
                        .map(Boolean::parseBoolean)
                        .orElse(false);
+    }
+
+    @Override
+    public boolean supportsCredentialFormat(String credentialFormat) {
+        // mDoc carries issuance timing in the MSO validityInfo instead of a VC-level iat claim.
+        return !MSO_MDOC.equals(credentialFormat);
+    }
+
+    @Override
+    protected Set<String> getAllowedReservedClaims() {
+        // The value is the issuer's issuance time, not user-controlled;
+        // the claim name may legitimately target the reserved "iat" and "nbf" claims.
+        return Set.of(CLAIM_NAME_IAT, CLAIM_NAME_NBF);
     }
 
     public void setClaim(VerifiableCredential verifiableCredential,
                          UserSessionModel userSessionModel) {
         // Set the value
-        List<String> attributePath = getMetadataAttributePath();
-        String propertyName = attributePath.get(attributePath.size() - 1);
+        String propertyName = getClaimName("iat");
         if (propertyName == null) {
-            log.error("Invalid configuration: missing config-property '{}' for mapper '{}' of type '{}'. Mapper is ignored.",
+            log.errorf("Invalid configuration: missing config-property '%s' for mapper '%s' of type '%s'. Mapper is ignored.",
                       CLAIM_NAME,
                       mapperModel.getName(),
                       MAPPER_ID);

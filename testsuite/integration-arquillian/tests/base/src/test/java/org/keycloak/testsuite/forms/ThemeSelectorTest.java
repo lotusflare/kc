@@ -9,11 +9,11 @@ import org.keycloak.theme.ThemeSelectorProvider;
 import org.jboss.arquillian.graphene.page.Page;
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class ThemeSelectorTest extends AbstractTestRealmKeycloakTest {
 
-    private static final String SYSTEM_DEFAULT_LOGIN_THEME = ThemeSelectorProvider.DEFAULT_V2;
+    private static final String SYSTEM_DEFAULT_LOGIN_THEME = ThemeSelectorProvider.DEFAULT_V3;
 
     @Page
     protected LoginPage loginPage;
@@ -24,27 +24,27 @@ public class ThemeSelectorTest extends AbstractTestRealmKeycloakTest {
 
     @Test
     public void clientOverride() {
-        loginPage.open();
+        oauth.openLoginForm();
         assertEquals(System.getProperty(PROPERTY_LOGIN_THEME_DEFAULT, SYSTEM_DEFAULT_LOGIN_THEME), detectTheme());
 
-        ClientRepresentation rep = testRealm().clients().findByClientId("test-app").get(0);
+        ClientRepresentation rep = managedRealm.admin().clients().findByClientId("test-app").get(0);
 
         try {
             rep.getAttributes().put("login_theme", "base");
-            testRealm().clients().get(rep.getId()).update(rep);
+            managedRealm.admin().clients().get(rep.getId()).update(rep);
 
-            loginPage.open();
+            oauth.openLoginForm();
             assertEquals("base", detectTheme());
 
             // assign a theme that does not exist, should use the default keycloak
             rep.getAttributes().put("login_theme", "unavailable-theme");
-            testRealm().clients().get(rep.getId()).update(rep);
+            managedRealm.admin().clients().get(rep.getId()).update(rep);
 
-            loginPage.open();
+            oauth.openLoginForm();
             assertEquals(SYSTEM_DEFAULT_LOGIN_THEME, detectTheme());
         } finally {
             rep.getAttributes().put("login_theme", "");
-            testRealm().clients().get(rep.getId()).update(rep);
+            managedRealm.admin().clients().get(rep.getId()).update(rep);
         }
     }
 
@@ -52,8 +52,8 @@ public class ThemeSelectorTest extends AbstractTestRealmKeycloakTest {
         // for the purpose of the test does not matter which profile is used (product or community)
         if(driver.getPageSource().contains("/login/keycloak/css/login.css") || driver.getPageSource().contains("/login/rh-sso/css/login.css")) {
             return "keycloak";
-        } else if (driver.getPageSource().contains("/login/keycloak.v2/css/styles.css") || driver.getPageSource().contains("/login/rh-sso/css/styles.css")) {
-            return "keycloak.v2";
+        } else if (driver.getPageSource().contains("/login/keycloak.v3/css/styles.css")) {
+            return "keycloak.v3";
         } else {
             return "base";
         }

@@ -17,11 +17,13 @@
 
 package org.keycloak.tests.model;
 
+import java.sql.Connection;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.ClientModel;
 import org.keycloak.models.ClientProvider;
 import org.keycloak.models.Constants;
@@ -35,14 +37,18 @@ import org.keycloak.testframework.annotations.InjectRealm;
 import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
 import org.keycloak.testframework.realm.ManagedRealm;
 import org.keycloak.testframework.remote.annotations.TestOnServer;
+import org.keycloak.tests.suites.DatabaseTest;
 
+import org.hibernate.Session;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 
 /**
  * @author <a href="mailto:mposolda@redhat.com">Marek Posolda</a>
  */
 @KeycloakIntegrationTest
+@DatabaseTest
 public class ConcurrentTransactionsTest {
 
     private static final int LATCH_TIMEOUT_MS = 30000;
@@ -188,6 +194,7 @@ public class ConcurrentTransactionsTest {
     // KEYCLOAK-3296 , KEYCLOAK-3494
     @TestOnServer
     public void removeUserAttribute(KeycloakSession session) throws Exception {
+        assumeConcurrentAttributeUpdatesSupported(session);
 
         try {
             KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), (KeycloakSession sessionSet) -> {
@@ -266,6 +273,99 @@ public class ConcurrentTransactionsTest {
         } finally {
             tearDownRealm(session, "original");
         }
+    }
+
+
+    @TestOnServer
+    public void setRoleSingleAttribute(KeycloakSession session) throws Exception {
+        assumeConcurrentAttributeUpdatesSupported(session);
+
+        try {
+            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), (KeycloakSession sessionSet) -> {
+
+                RealmModel realm = sessionSet.realms().createRealm("original");
+                sessionSet.getContext().setRealm(realm);
+                realm.setDefaultRole(sessionSet.roles().addRealmRole(realm, Constants.DEFAULT_ROLES_ROLE_PREFIX + "-" + realm.getName()));
+                RoleModel roleModel = realm.getDefaultRole();
+                roleModel.setSingleAttribute("foo", String.valueOf(System.currentTimeMillis()));
+
+            });
+
+            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), (KeycloakSession session2) -> {
+
+                final KeycloakSessionFactory sessionFactory = session2.getKeycloakSessionFactory();
+
+                AtomicReference<Exception> reference = new AtomicReference<>();
+
+                final CountDownLatch readAttrLatch = new CountDownLatch(2);
+
+                Runnable runnable = () -> {
+                    try {
+                        KeycloakModelUtils.runJobInTransaction(sessionFactory, session1 -> {
+                            try {
+                                // Read user attribute
+                                RealmModel realm = session1.realms().getRealmByName("original");
+                                session1.getContext().setRealm(realm);
+                                RoleModel roleModel = realm.getDefaultRole();
+                                roleModel.getFirstAttribute("foo");
+                                // Wait until it's read in both threads
+                                readAttrLatch.countDown();
+                                readAttrLatch.await();
+                                roleModel.setSingleAttribute("foo", String.valueOf(System.currentTimeMillis()));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+                    } catch (Exception e) {
+                        reference.set(e);
+                        throw new RuntimeException(e);
+                    } finally {
+                        readAttrLatch.countDown();
+                    }
+                };
+
+                Thread thread1 = new Thread(runnable);
+                Thread thread2 = new Thread(runnable);
+
+                thread1.start();
+                thread2.start();
+
+                try {
+                    thread1.join();
+                    thread2.join();
+                } catch (InterruptedException e) {
+                    e.printStackTrace();
+                }
+
+                logger.info("removeUserAttribute: after thread join");
+                if (reference.get() != null) {
+                    Assertions.fail("Exception happened in some of threads. Details: " + reference.get().getMessage());
+                }
+            });
+
+            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), (KeycloakSession sessionSet) -> {
+
+                RealmModel realm = sessionSet.realms().getRealmByName("original");
+                sessionSet.getContext().setRealm(realm);
+                RoleModel roleModel = realm.getDefaultRole();
+                int size = roleModel.getAttributes().get("foo").size();
+                Assertions.assertEquals(1, size);
+
+            });
+
+        } finally {
+            tearDownRealm(session, "original");
+        }
+    }
+
+    private void assumeConcurrentAttributeUpdatesSupported(KeycloakSession session) {
+        boolean mariaDbRepeatableRead = session.getProvider(JpaConnectionProvider.class).getEntityManager()
+                .unwrap(Session.class).doReturningWork(connection ->
+                        "MariaDB".equals(connection.getMetaData().getDatabaseProductName())
+                                && connection.getTransactionIsolation() == Connection.TRANSACTION_REPEATABLE_READ);
+        Assumptions.assumeFalse(mariaDbRepeatableRead,
+                "MariaDB snapshot isolation rejects concurrent attribute updates under REPEATABLE READ; "
+                        + "switch to READ COMMITTED: https://github.com/keycloak/keycloak/issues/54133");
     }
 
     private void tearDownRealm(KeycloakSession session, String realmName) {

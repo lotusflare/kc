@@ -24,14 +24,15 @@ import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.core.Response;
 
 import org.keycloak.admin.client.Keycloak;
+import org.keycloak.admin.client.resource.ClientResource;
 import org.keycloak.models.Constants;
 import org.keycloak.representations.idm.ClientRepresentation;
 import org.keycloak.representations.idm.ClientScopeRepresentation;
 import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
-import org.keycloak.testframework.realm.GroupConfigBuilder;
-import org.keycloak.testframework.realm.UserConfigBuilder;
+import org.keycloak.testframework.realm.GroupBuilder;
+import org.keycloak.testframework.realm.UserBuilder;
 import org.keycloak.testframework.util.ApiUtil;
 import org.keycloak.tests.utils.admin.AdminApiUtil;
 
@@ -48,8 +49,35 @@ import org.junit.jupiter.api.Test;
 public class FineGrainedAdminRestTest extends AbstractFineGrainedAdminTest {
 
     @Test
+    public void testDelegatedClientManagerScopeAssignments() {
+        runOnServer.run(FineGrainedAdminRestTest::setupPolices);
+        runOnServer.run(FineGrainedAdminRestTest::setupUsers);
+
+        ClientRepresentation client = managedRealm.admin().clients().findByClientId(CLIENT_NAME).get(0);
+        ClientScopeRepresentation scope = new ClientScopeRepresentation();
+        scope.setName("delegated-manager-scope");
+        scope.setProtocol("openid-connect");
+        String scopeId;
+        try (Response response = managedRealm.admin().clientScopes().create(scope)) {
+            scopeId = ApiUtil.getCreatedId(response);
+        }
+        managedRealm.admin().clients().get(client.getId()).addDefaultClientScope(scopeId);
+
+        try (Keycloak delegatedAdmin = adminClientFactory.create()
+                .realm(REALM_NAME).username("clientManager").password("password").clientId(Constants.ADMIN_CLI_CLIENT_ID).build()) {
+            ClientResource resource = delegatedAdmin.realm(REALM_NAME).clients().get(client.getId());
+            Assertions.assertTrue(resource.getDefaultClientScopes().stream().anyMatch(s -> scopeId.equals(s.getId())));
+            Assertions.assertTrue(resource.getAvailableClientScopes().stream().anyMatch(s -> scopeId.equals(s.getId())));
+            resource.removeDefaultClientScope(scopeId);
+            Assertions.assertTrue(resource.getDefaultClientScopes().stream().noneMatch(s -> scopeId.equals(s.getId())));
+            resource.addOptionalClientScope(scopeId);
+            Assertions.assertTrue(resource.getOptionalClientScopes().stream().anyMatch(s -> scopeId.equals(s.getId())));
+        }
+    }
+
+    @Test
     public void testRestEvaluation() throws Exception {
-        String groupId = ApiUtil.getCreatedId(managedRealm.admin().groups().add(GroupConfigBuilder.create().name("restricted-group").build()));
+        String groupId = ApiUtil.getCreatedId(managedRealm.admin().groups().add(GroupBuilder.create().name("restricted-group").build()));
 
         runOnServer.run(FineGrainedAdminRestTest::setupPolices);
         runOnServer.run(FineGrainedAdminRestTest::setupUsers);
@@ -273,33 +301,33 @@ public class FineGrainedAdminRestTest extends AbstractFineGrainedAdminTest {
                 List<UserRepresentation> queryUsers = realmClient.realm(REALM_NAME).users().list();
                 Assertions.assertEquals(1, queryUsers.size());
 
-                UserRepresentation newGroupMemberWithoutGroup = UserConfigBuilder.create()
+                UserRepresentation newGroupMemberWithoutGroup = UserBuilder.create()
                         .username("new-group-member").email("new-group-member@keycloak.org").name("New", "Member").build();
 
                 Response response1 = realmClient.realm(REALM_NAME).users().create(newGroupMemberWithoutGroup);
 
                 Assertions.assertEquals(403, response1.getStatus());
 
-                UserRepresentation newEmptyGroupList = UserConfigBuilder.create()
+                UserRepresentation newEmptyGroupList = UserBuilder.create()
                         .username("new-group-member").email("new-group-member@keycloak.org").name("New", "Member").build();
                 newEmptyGroupList.setGroups(Collections.emptyList());
 
                 Response response2 = realmClient.realm(REALM_NAME).users().create(newEmptyGroupList);
                 Assertions.assertEquals(403, response2.getStatus());
 
-                UserRepresentation newGroupMemberWithNonExistentGroup = UserConfigBuilder.create()
+                UserRepresentation newGroupMemberWithNonExistentGroup = UserBuilder.create()
                         .username("new-group-member").email("new-group-member@keycloak.org").name("New", "Member").groups("wrong-group").build();
 
                 Response response3 = realmClient.realm(REALM_NAME).users().create(newGroupMemberWithNonExistentGroup);
                 Assertions.assertEquals(403, response3.getStatus());
 
-                UserRepresentation newGroupMemberOfNotManagedGroup = UserConfigBuilder.create()
+                UserRepresentation newGroupMemberOfNotManagedGroup = UserBuilder.create()
                         .username("new-group-member").email("new-group-member@keycloak.org").name("New", "Member").groups("restricted-group").build();
 
                 Response response4 = realmClient.realm(REALM_NAME).users().create(newGroupMemberOfNotManagedGroup);
                 Assertions.assertEquals(403, response4.getStatus());
 
-                UserRepresentation newGroupMember = UserConfigBuilder.create()
+                UserRepresentation newGroupMember = UserBuilder.create()
                         .username("new-group-member").email("new-group-member@keycloak.org").name("New", "Member").groups("top").build();
                 AdminApiUtil.createUserWithAdminClient(realmClient.realm(REALM_NAME), newGroupMember);
 

@@ -19,13 +19,15 @@ import org.keycloak.testframework.injection.Supplier;
 import org.keycloak.testframework.realm.ManagedRealm;
 import org.keycloak.testframework.realm.ManagedUser;
 
+import static org.keycloak.testframework.util.ApiUtil.addAdminApiClientScope;
+
 public class AdminClientSupplier implements Supplier<Keycloak, InjectAdminClient> {
 
     @Override
     public List<Dependency> getDependencies(RequestedInstance<Keycloak, InjectAdminClient> instanceContext) {
         DependenciesBuilder builder = DependenciesBuilder.create(AdminClientFactory.class);
         if (instanceContext.getAnnotation().mode().equals(InjectAdminClient.Mode.MANAGED_REALM)) {
-            builder.add(ManagedRealm.class);
+            builder.add(ManagedRealm.class, instanceContext.getAnnotation().realmRef());
         }
         return builder.build();
     }
@@ -42,7 +44,7 @@ public class AdminClientSupplier implements Supplier<Keycloak, InjectAdminClient
         if (mode.equals(InjectAdminClient.Mode.BOOTSTRAP)) {
             adminBuilder.realm("master").clientId(Config.getAdminClientId()).clientSecret(Config.getAdminClientSecret());
         } else if (mode.equals(InjectAdminClient.Mode.MANAGED_REALM)) {
-            ManagedRealm managedRealm = instanceContext.getDependency(ManagedRealm.class);
+            ManagedRealm managedRealm = instanceContext.getDependency(ManagedRealm.class, instanceContext.getAnnotation().realmRef());
             adminBuilder.realm(managedRealm.getName());
 
             String clientId = !annotation.client().isEmpty() ? annotation.client() : null;
@@ -58,6 +60,8 @@ public class AdminClientSupplier implements Supplier<Keycloak, InjectAdminClient
                     .findFirst().orElseThrow(() -> new FatalTestClassException("Client with clientId=\"" + annotation.client() + "\" not found in realm with ref=\"" + annotation.realmRef() + "\""));
 
             adminBuilder.clientId(clientId).clientSecret(clientRep.getSecret());
+
+            addAdminApiClientScope(managedRealm.admin(), clientId);
 
             if (userId != null) {
                 UserRepresentation userRep = realmRep.getUsers().stream()

@@ -1,16 +1,33 @@
 import type { OrganizationInvitationRepresentation } from "@keycloak/keycloak-admin-client";
 import { OrganizationInvitationStatus } from "@keycloak/keycloak-admin-client";
-import { Button, Chip, ToolbarItem } from "@patternfly/react-core";
+import {
+  Button,
+  ButtonVariant,
+  Chip,
+  Dropdown,
+  DropdownItem,
+  DropdownList,
+  Form,
+  MenuToggle,
+  Modal,
+  ModalVariant,
+  ToolbarItem,
+} from "@patternfly/react-core";
 import { useState } from "react";
+import { FormProvider, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { useAdminClient } from "../admin-client";
+import { ClientSelect } from "../components/client/ClientSelect";
 import { CheckboxFilterComponent } from "../components/dynamic/CheckboxFilterComponent";
-import { useAlerts } from "@keycloak/keycloak-ui-shared";
-import { ListEmptyState } from "@keycloak/keycloak-ui-shared";
-import { KeycloakDataTable } from "@keycloak/keycloak-ui-shared";
+import {
+  useAlerts,
+  ListEmptyState,
+  KeycloakDataTable,
+} from "@keycloak/keycloak-ui-shared";
 import { useParams } from "../utils/useParams";
 import useToggle from "../utils/useToggle";
 import { InviteMemberModal } from "./InviteMemberModal";
+import { MemberModal } from "../groups/MembersModal";
 import { EditOrganizationParams } from "./routes/EditOrganization";
 import { SearchInputComponent } from "../components/dynamic/SearchInputComponent";
 import { useConfirmDialog } from "../components/confirm-dialog/ConfirmDialog";
@@ -44,6 +61,53 @@ const DateCell = ({ date }: { date?: number }) => {
   }
 };
 
+type SelectClientModalProps = {
+  onSelect: (clientId: string) => void;
+  onClose: () => void;
+};
+
+const SelectClientModal = ({ onSelect, onClose }: SelectClientModalProps) => {
+  const { t } = useTranslation();
+  const form = useForm<{ clientId: string }>();
+  const { handleSubmit } = form;
+  const clientId = form.watch("clientId");
+
+  return (
+    <Modal
+      variant={ModalVariant.small}
+      title={t("selectInvitationClient")}
+      isOpen
+      onClose={onClose}
+      actions={[
+        <Button
+          data-testid="next"
+          key="confirm"
+          variant="primary"
+          onClick={handleSubmit((data) => onSelect(data.clientId))}
+        >
+          {clientId ? t("next") : t("SKIP")}
+        </Button>,
+        <Button key="cancel" variant={ButtonVariant.link} onClick={onClose}>
+          {t("cancel")}
+        </Button>,
+      ]}
+    >
+      <FormProvider {...form}>
+        <Form
+          id="select-client-form"
+          onSubmit={handleSubmit((data) => onSelect(data.clientId))}
+        >
+          <ClientSelect
+            name="clientId"
+            label="client"
+            helpText="invitationClientHelp"
+          />
+        </Form>
+      </FormProvider>
+    </Modal>
+  );
+};
+
 export const Invitations = () => {
   const { t } = useTranslation();
   const { adminClient } = useAdminClient();
@@ -52,6 +116,10 @@ export const Invitations = () => {
   const [key, setKey] = useState(0);
   const refresh = () => setKey(key + 1);
   const [openInviteMembers, toggleInviteMembers] = useToggle();
+  const [openInviteRealmUser, toggleInviteRealmUser] = useToggle();
+  const [openSelectClient, toggleSelectClient] = useToggle();
+  const [inviteClientId, setInviteClientId] = useState<string>("");
+  const [isInviteMenuOpen, setIsInviteMenuOpen] = useState(false);
   const [selectedInvitations, setSelectedInvitations] = useState<
     OrganizationInvitationRepresentation[]
   >([]);
@@ -167,6 +235,58 @@ export const Invitations = () => {
           }}
         />
       )}
+      {openSelectClient && (
+        <SelectClientModal
+          onSelect={(clientId) => {
+            setInviteClientId(clientId);
+            toggleSelectClient();
+            toggleInviteRealmUser();
+          }}
+          onClose={toggleSelectClient}
+        />
+      )}
+      {openInviteRealmUser && (
+        <MemberModal
+          titleKey="inviteRealmUser"
+          description={
+            inviteClientId
+              ? t("inviteRealmUserWithClient", { client: inviteClientId })
+              : undefined
+          }
+          confirmLabelKey="send"
+          filterEmptyEmail
+          membersQuery={() => adminClient.organizations.listMembers({ orgId })}
+          onAdd={async (selectedRows) => {
+            try {
+              await Promise.all(
+                selectedRows.map((user) => {
+                  const form = new FormData();
+                  form.append("id", user.id!);
+                  return adminClient.organizations.inviteExistingUser(
+                    { orgId, clientId: inviteClientId },
+                    form,
+                  );
+                }),
+              );
+              addAlert(
+                t("organizationInvitationsSent", {
+                  count: selectedRows.length,
+                }),
+              );
+            } catch (error) {
+              addError("organizationInvitationsSentError", error);
+            }
+          }}
+          onBack={() => {
+            toggleInviteRealmUser();
+            toggleSelectClient();
+          }}
+          onClose={() => {
+            toggleInviteRealmUser();
+            refresh();
+          }}
+        />
+      )}
       <KeycloakDataTable
         key={key}
         loader={loader}
@@ -187,9 +307,42 @@ export const Invitations = () => {
               />
             </ToolbarItem>
             <ToolbarItem>
-              <Button variant="primary" onClick={toggleInviteMembers}>
-                {t("inviteMember")}
-              </Button>
+              <Dropdown
+                onOpenChange={setIsInviteMenuOpen}
+                toggle={(ref) => (
+                  <MenuToggle
+                    ref={ref}
+                    id="invite-member-toggle"
+                    variant="primary"
+                    onClick={() => setIsInviteMenuOpen(!isInviteMenuOpen)}
+                    isExpanded={isInviteMenuOpen}
+                  >
+                    {t("inviteMember")}
+                  </MenuToggle>
+                )}
+                isOpen={isInviteMenuOpen}
+              >
+                <DropdownList>
+                  <DropdownItem
+                    key="invite-new-user"
+                    onClick={() => {
+                      setIsInviteMenuOpen(false);
+                      toggleInviteMembers();
+                    }}
+                  >
+                    {t("inviteNewUser")}
+                  </DropdownItem>
+                  <DropdownItem
+                    key="invite-realm-user"
+                    onClick={() => {
+                      setIsInviteMenuOpen(false);
+                      toggleSelectClient();
+                    }}
+                  >
+                    {t("inviteRealmUser")}
+                  </DropdownItem>
+                </DropdownList>
+              </Dropdown>
             </ToolbarItem>
             <ToolbarItem>
               <Button
@@ -229,20 +382,6 @@ export const Invitations = () => {
               },
             },
           ];
-
-          if (invitation.inviteLink) {
-            actions.splice(1, 0, {
-              title: t("copyInviteLink"),
-              onClick: async () => {
-                try {
-                  await navigator.clipboard.writeText(invitation.inviteLink!);
-                  addAlert(t("inviteLinkCopied"));
-                } catch (error) {
-                  addError("clipboardCopyError", error);
-                }
-              },
-            });
-          }
 
           return actions;
         }}
@@ -289,8 +428,12 @@ export const Invitations = () => {
             instructions={t("emptyInvitationsInstructions")}
             secondaryActions={[
               {
-                text: t("inviteMember"),
+                text: t("inviteNewUser"),
                 onClick: toggleInviteMembers,
+              },
+              {
+                text: t("inviteRealmUser"),
+                onClick: toggleSelectClient,
               },
             ]}
           />

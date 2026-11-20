@@ -431,6 +431,16 @@ public class SamlProtocolTest {
         }
 
         @Override
+        public int getMaxSecondaryAuthFailures() {
+            return 100;
+        }
+
+        @Override
+        public void setMaxSecondaryAuthFailures(int maxSecondaryAuthFailures) {
+
+        }
+
+        @Override
         public boolean isVerifyEmail() {
             return false;
         }
@@ -1527,6 +1537,16 @@ public class SamlProtocolTest {
         }
 
         @Override
+        public void setScimApiEnabled(boolean enabled) {
+            // noop
+        }
+
+        @Override
+        public boolean isScimApiEnabled() {
+            return false;
+        }
+
+        @Override
         public RequiredActionConfigModel getRequiredActionConfigById(String id) {
             return null;
         }
@@ -1582,26 +1602,6 @@ public class SamlProtocolTest {
         @Override
         public UserSessionModel getUserSession() {
             return userSession;
-        }
-
-        @Override
-        public String getCurrentRefreshToken() {
-            return null;
-        }
-
-        @Override
-        public void setCurrentRefreshToken(String currentRefreshToken) {
-
-        }
-
-        @Override
-        public int getCurrentRefreshTokenUseCount() {
-            return 0;
-        }
-
-        @Override
-        public void setCurrentRefreshTokenUseCount(int currentRefreshTokenUseCount) {
-
         }
 
         @Override

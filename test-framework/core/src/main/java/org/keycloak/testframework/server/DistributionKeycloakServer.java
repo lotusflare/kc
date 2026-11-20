@@ -8,20 +8,14 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
-import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Set;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -39,9 +33,7 @@ import org.keycloak.testframework.util.ProcessUtils;
 import org.keycloak.testframework.util.TmpDir;
 
 import io.quarkus.fs.util.ZipUtils;
-import io.quarkus.maven.dependency.Dependency;
 import org.jboss.logging.Logger;
-import org.jetbrains.annotations.NotNull;
 
 public class DistributionKeycloakServer implements KeycloakServer {
 
@@ -56,6 +48,8 @@ public class DistributionKeycloakServer implements KeycloakServer {
     private final boolean debug;
     private final boolean reuse;
     private final long startTimeout;
+    private final StringBuilder errorOutput = new StringBuilder();
+    private Thread stderrDrainer;
     private boolean tlsEnabled = false;
 
     public DistributionKeycloakServer(boolean debug, boolean reuse, long startTimeout) {
@@ -69,7 +63,6 @@ public class DistributionKeycloakServer implements KeycloakServer {
         this.tlsEnabled = tlsEnabled;
 
         List<String> args = keycloakServerConfigBuilder.toArgs();
-        Set<Dependency> dependencies = keycloakServerConfigBuilder.toDependencies();
 
         try {
             boolean installationCreated = createInstallation();
@@ -77,8 +70,7 @@ public class DistributionKeycloakServer implements KeycloakServer {
                 killPreviousProcess();
             }
 
-            File providersDir = new File(keycloakHomeDir, "providers");
-            List<File> existingProviders = listExistingProviders(providersDir);
+            ProviderDeployer providerDeployer = new ProviderDeployer(log, keycloakHomeDir, keycloakServerConfigBuilder.toDependencies(), KeycloakServer.getDependencyHotDeployEnabled());
 
             if (!installationCreated && reuse && ping()) {
                 checkRunning();
@@ -87,10 +79,8 @@ public class DistributionKeycloakServer implements KeycloakServer {
                 String startedWithArgs = startupArgsFile.isFile() ? FileUtils.readStringFromFile(startupArgsFile) : null;
                 String requestedArgs = String.join(" ", args);
 
-                Set<String> requestedDependencies = dependencies.stream().map(d -> d.getGroupId() + "__" + d.getArtifactId() + ".jar").collect(Collectors.toSet());
-                Set<String> startedWithDependencies = existingProviders.stream().map(File::getName).collect(Collectors.toSet());
-
-                if (requestedArgs.equals(startedWithArgs) && setEquals(requestedDependencies, startedWithDependencies)) {
+                boolean dependenciesChanged = providerDeployer.updateDependencies();
+                if (requestedArgs.equals(startedWithArgs) && !dependenciesChanged) {
                     log.trace("Re-using already running Keycloak");
                     return;
                 } else {
@@ -100,14 +90,25 @@ public class DistributionKeycloakServer implements KeycloakServer {
                         throw new RuntimeException("Running Keycloak not started with required arguments or providers, and could not kill the current process");
                     }
                 }
+            } else {
+                providerDeployer.updateDependencies();
             }
-
-            updateProviders(existingProviders, dependencies, providersDir);
 
             OutputHandler outputHandler = startKeycloak(args);
 
-            waitForStart(outputHandler);
+            try {
+                waitForStart(outputHandler);
+                ReadinessProbe.waitUntilReady(this, startTimeout);
+            } catch (Exception e) {
+                ProcessUtils.killRunningProcess(keycloakProcess);
+                throw e;
+            } finally {
+                stderrDrainer.interrupt();
+            }
 
+            if (!Environment.isWindows()) {
+                FileUtils.writeToFile(getPidFile(), ProcessUtils.getKeycloakPid(keycloakProcess));
+            }
             FileUtils.writeToFile(getServerArgsFile(), String.join(" ", args));
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -142,7 +143,7 @@ public class DistributionKeycloakServer implements KeycloakServer {
         }
     }
 
-    private @NotNull DistributionKeycloakServer.OutputHandler startKeycloak(List<String> args) {
+    private DistributionKeycloakServer.OutputHandler startKeycloak(List<String> args) {
         log.trace("Starting Keycloak");
         List<String> cmd = new LinkedList<>();
         if (Environment.isWindows()) {
@@ -154,6 +155,9 @@ public class DistributionKeycloakServer implements KeycloakServer {
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.directory(new File(keycloakHomeDir, "bin"));
+        // The output handler requires ECS JSON records, so don't allow overriding these from the environment
+        pb.environment().put("KC_LOG_CONSOLE_OUTPUT", "json");
+        pb.environment().put("KC_LOG_CONSOLE_JSON_FORMAT", "ecs");
 
         if (debug) {
             pb.environment().put("DEBUG", "true");
@@ -162,47 +166,37 @@ public class DistributionKeycloakServer implements KeycloakServer {
         OutputHandler outputHandler;
         try {
             keycloakProcess = pb.start();
+
+            errorOutput.setLength(0);
+            // Uses ready()+read() polling instead of blocking readLine() because
+            // blocking readBytes() on process pipes is not interruptible via Thread.interrupt()
+            stderrDrainer = new Thread(() -> {
+                try (InputStreamReader isr = new InputStreamReader(keycloakProcess.getErrorStream(), StandardCharsets.UTF_8)) {
+                    char[] buf = new char[1024];
+                    while (!Thread.currentThread().isInterrupted()) {
+                        if (isr.ready()) {
+                            int n = isr.read(buf);
+                            if (n < 0) break;
+                            errorOutput.append(buf, 0, n);
+                        } else {
+                            Thread.sleep(100);
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    // Interrupted after startup
+                } catch (IOException e) {
+                    // Ignored
+                }
+            });
+            stderrDrainer.start();
+
             outputHandler = new OutputHandler(keycloakProcess);
             new Thread(outputHandler).start();
-
-            ProcessHandle descendent = ProcessUtils.waitForDescendent(keycloakProcess);
-            FileUtils.writeToFile(getPidFile(), descendent.pid());
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
 
         return outputHandler;
-    }
-
-    private static void updateProviders(List<File> existingProviders, Set<Dependency> dependencies, File providersDir) throws IOException {
-        existingProviders.stream()
-                .filter(f -> f.getName().endsWith(".jar"))
-                .filter(f -> {
-                    String fileName = f.getName();
-                    String groupId = fileName.substring(0, fileName.indexOf("__"));
-                    String artifactId = fileName.substring(fileName.indexOf("__") + 2, fileName.lastIndexOf(".jar"));
-                    return dependencies.stream().noneMatch(d -> d.getGroupId().equals(groupId) && d.getArtifactId().equals(artifactId));
-                }).forEach(f -> {
-                    log.trace("Deleted non-requested provider: " + f.getAbsolutePath());
-                    FileUtils.delete(f);
-                    FileUtils.delete(new File(f.getAbsolutePath() + ".lastModified"));
-                });
-
-        Path providersPath = providersDir.toPath();
-        for (Dependency d : dependencies) {
-            Path dependencyPath = Maven.resolveArtifact(d.getGroupId(), d.getArtifactId());
-            File dependencyFile = dependencyPath.toFile();
-            Path targetPath = providersPath.resolve(d.getGroupId() + "__" + d.getArtifactId() + ".jar");
-            File targetFile = targetPath.toFile();
-            File targetLastModified = new File(targetFile.getAbsolutePath() + ".lastModified");
-            long lastModified = targetLastModified.isFile() ? FileUtils.readLongFromFile(targetLastModified) : -1;
-
-            if (lastModified != dependencyPath.toFile().lastModified() || !targetFile.isFile()) {
-                log.trace("Adding or overriding existing provider: " + targetPath.toFile().getAbsolutePath());
-                Files.copy(dependencyPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-                Files.writeString(targetLastModified.toPath(), Long.toString(dependencyFile.lastModified()));
-            }
-        }
     }
 
     @Override
@@ -314,12 +308,14 @@ public class DistributionKeycloakServer implements KeycloakServer {
     }
 
     private void waitForStart(OutputHandler outputHandler) {
-        boolean started = outputHandler.waitForStarted();
-        if (started && ping()) {
-            return;
+        boolean processAlive = outputHandler.waitForStarted();
+        if (!processAlive) {
+            throw new RuntimeException("Keycloak process exited during startup: " + getErrorOutput());
         }
-        keycloakProcess.destroy();
-        throw new RuntimeException("Keycloak did not start within timeout: " + getErrorOutput());
+    }
+
+    private String getErrorOutput() {
+        return errorOutput.toString();
     }
 
     private File getZipLastModifiedFile(File dir) {
@@ -348,14 +344,6 @@ public class DistributionKeycloakServer implements KeycloakServer {
         return info;
     }
 
-    private String getErrorOutput() {
-        try {
-            return new String(keycloakProcess.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            return "";
-        }
-    }
-
     private static File resolveKeycloakDist() {
         Path p = Path.of(System.getProperty("user.dir"));
         String dist = "quarkus/dist/target/" + "keycloak-" + Version.VERSION + ".zip";
@@ -370,24 +358,10 @@ public class DistributionKeycloakServer implements KeycloakServer {
         return Maven.resolveArtifact("org.keycloak", "keycloak-quarkus-dist").toFile();
     }
 
-    private boolean setEquals(Set<String> a, Set<String> b) {
-        return a.size() == b.size() && a.containsAll(b);
-    }
-
-    private List<File> listExistingProviders(File providersDir) {
-        if (providersDir.isDirectory()) {
-            File[] files = providersDir.listFiles(n -> n.getName().endsWith(".jar"));
-            if (files != null) {
-                return Arrays.stream(files).toList();
-            }
-        }
-        return List.of();
-    }
-
     private class OutputHandler implements Runnable {
 
-        private static final Pattern LOG_PATTERN = Pattern.compile("([^ ]*) ([^ ]*) ([A-Z]*)([ ]*)(.*)");
-        private static final Logger LOGGER = Logger.getLogger("managed.keycloak");
+        private static final String LOGGER_NAME = "managed.keycloak";
+        private static final Logger LOGGER = Logger.getLogger(LOGGER_NAME);
 
         private boolean startedInPrinted = false;
         private final Process process;
@@ -404,24 +378,7 @@ public class DistributionKeycloakServer implements KeycloakServer {
             BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
             try {
                 for (String line = br.readLine(); process.isAlive() && line != null; line = br.readLine()) {
-                    if (!startedInPrinted && line.matches(".*Keycloak.* started in.*")) {
-                        startupLatch.countDown();
-                    }
-
-                    Matcher matcher = LOG_PATTERN.matcher(line);
-                    if (matcher.matches()) {
-                        String levelString = matcher.group(3);
-                        String message = matcher.group(5);
-                        if (levelString != null && message != null) {
-                            for (Logger.Level l : Logger.Level.values()) {
-                                if (l.name().equals(levelString)) {
-                                    LOGGER.log(l, message);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    LOGGER.info(line);
+                    logLine(line);
                 }
             } catch (IOException e) {
                 // Ignored
@@ -430,6 +387,26 @@ public class DistributionKeycloakServer implements KeycloakServer {
                     startupLatch.countDown();
                 }
             }
+        }
+
+        private void detectStartup(String text) {
+            if (!startedInPrinted && text.matches(".*Keycloak.* started in.*")) {
+                startupLatch.countDown();
+            }
+        }
+
+        private void logLine(String line) {
+            Optional<EcsLogRecord> record = line.startsWith("{") ? EcsLogRecord.parse(line) : Optional.empty();
+            if (record.isEmpty()) {
+                // Output that is not an ECS log record is forwarded unchanged
+                detectStartup(line);
+                LOGGER.info(line);
+                return;
+            }
+
+            detectStartup(record.get().message());
+            // Nested under the managed logger to keep its configured level, while preserving the original logger name
+            Logger.getLogger(LOGGER_NAME + "." + record.get().loggerName()).log(record.get().level(), record.get().fullMessage());
         }
 
         public boolean waitForStarted() {

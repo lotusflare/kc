@@ -35,6 +35,7 @@ import org.keycloak.authorization.admin.PolicyEvaluationService.EvaluationDecisi
 import org.keycloak.authorization.common.KeycloakIdentity;
 import org.keycloak.authorization.fgap.AdminPermissionsSchema;
 import org.keycloak.authorization.model.PermissionTicket;
+import org.keycloak.authorization.model.PermissionTicket.FilterOption;
 import org.keycloak.authorization.model.Policy;
 import org.keycloak.authorization.model.ResourceServer;
 import org.keycloak.authorization.model.Scope;
@@ -80,7 +81,7 @@ public class PolicyEvaluationResponseBuilder {
 
         Collection<Result> results = decision.getResults();
 
-        if (results.stream().anyMatch(evaluationResult -> evaluationResult.getEffect().equals(Decision.Effect.DENY))) {
+        if (results.stream().anyMatch(evaluationResult -> evaluationResult.getEffect() != Decision.Effect.PERMIT)) {
             response.setStatus(DecisionEffect.DENY);
         } else {
             response.setStatus(DecisionEffect.PERMIT);
@@ -89,7 +90,7 @@ public class PolicyEvaluationResponseBuilder {
         for (Result result : results) {
             PolicyEvaluationResponse.EvaluationResultRepresentation rep = new PolicyEvaluationResponse.EvaluationResultRepresentation();
 
-            if (result.getEffect() == Decision.Effect.DENY) {
+            if (result.getEffect() != Decision.Effect.PERMIT) {
                 rep.setStatus(DecisionEffect.DENY);
             } else {
                 rep.setStatus(DecisionEffect.PERMIT);
@@ -194,6 +195,7 @@ public class PolicyEvaluationResponseBuilder {
             Map<PermissionTicket.FilterOption, String> filters = new EnumMap<>(PermissionTicket.FilterOption.class);
 
             filters.put(PermissionTicket.FilterOption.POLICY_ID, policy.getId());
+            filters.put(FilterOption.IS_ADMIN, Boolean.TRUE.toString());
 
             List<PermissionTicket> tickets = authorization.getStoreFactory().getPermissionTicketStore().find(resourceServer, filters, -1, 1);
 
@@ -231,7 +233,7 @@ public class PolicyEvaluationResponseBuilder {
 
         policyResultRep.setPolicy(representation);
 
-        if (result.getEffect() == Decision.Effect.DENY) {
+        if (result.getEffect() != Decision.Effect.PERMIT) {
             policyResultRep.setStatus(DecisionEffect.DENY);
             policyResultRep.setScopes(representation.getScopes());
         } else {

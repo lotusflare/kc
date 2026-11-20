@@ -93,4 +93,35 @@ public interface MigrationProvider extends Provider {
      * @return created or already existing client scope 'service_account'
      */
     ClientScopeModel addOIDCServiceAccountClientScope(RealmModel realm);
+
+    /**
+     * Add the SAML mapper for the step-up <em>AuthnContextClassRef</em> authentication to the realm.
+     * @param realm
+     * @return created, already existing client scope or null if not step-up not enabled
+     */
+    ClientScopeModel addSamlAuthnContextClassRefClientScope(RealmModel realm);
+
+    /**
+     * Add 'delegation:user' client scope or return it if already exists
+     *
+     * @param realm
+     * @return created or already existing client scope 'delegation:user'
+     */
+    ClientScopeModel addOIDCUserDelegationClientScope(RealmModel realm);
+
+    /**
+     * Add 'delegation:client' client scope or return it if already exists
+     *
+     * @param realm
+     * @return created or already existing client scope 'delegation:client'
+     */
+    ClientScopeModel addOIDCClientDelegationClientScope(RealmModel realm);
+
+    /**
+     * Add the built-in {@code kc-admin-api} client scope or return it if it already exists.
+     *
+     * @param realm
+     * @return created or already existing client scope 'kc-admin-api'
+     */
+    ClientScopeModel addOIDCAdminApiClientScope(RealmModel realm);
 }

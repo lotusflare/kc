@@ -17,7 +17,7 @@ import { FineGrainSamlEndpointConfig } from "./advanced/FineGrainSamlEndpointCon
 import { OpenIdConnectCompatibilityModes } from "./advanced/OpenIdConnectCompatibilityModes";
 import { OpenIdVerifiableCredentials } from "./advanced/OpenIdVerifiableCredentials";
 import { useRealm } from "../context/realm-context/RealmContext";
-import { PROTOCOL_OIDC, PROTOCOL_OID4VC } from "./constants";
+import { PROTOCOL_OIDC } from "./constants";
 
 export const parseResult = (
   result: GlobalRequestResult,
@@ -138,6 +138,8 @@ export const AdvancedTab = ({ save, client }: AdvancedProps) => {
                       "use.refresh.tokens",
                       "client_credentials.use_refresh_token",
                       "token.response.type.bearer.lower-case",
+                      "oauth2.jwt.authorization.grant.audience",
+                      "standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration",
                     ])
                   }
                 />
@@ -208,9 +210,9 @@ export const AdvancedTab = ({ save, client }: AdvancedProps) => {
           {
             title: t("openIdVerifiableCredentials"),
             isHidden:
-              (protocol !== PROTOCOL_OIDC && protocol !== PROTOCOL_OID4VC) ||
+              protocol !== PROTOCOL_OIDC ||
               !isFeatureEnabled(Feature.OpenId4VCI) ||
-              !realmRepresentation?.verifiableCredentialsEnabled,
+              !realmRepresentation.verifiableCredentialsEnabled,
             panel: (
               <>
                 <Text className="pf-v5-u-pb-lg">
@@ -219,7 +221,12 @@ export const AdvancedTab = ({ save, client }: AdvancedProps) => {
                 <OpenIdVerifiableCredentials
                   client={client}
                   save={save}
-                  reset={() => resetFields(["oid4vci.enabled"])}
+                  reset={() =>
+                    resetFields([
+                      "oid4vci.enabled",
+                      "oid4vci.attester_trust_idps",
+                    ])
+                  }
                 />
               </>
             ),
