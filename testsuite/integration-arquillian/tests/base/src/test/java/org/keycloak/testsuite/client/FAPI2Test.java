@@ -180,7 +180,7 @@ public class FAPI2Test extends AbstractFAPI2Test {
         oauth.responseType(OIDCResponseType.CODE + " " + OIDCResponseType.ID_TOKEN + " " + OIDCResponseType.TOKEN);
         oauth.loginForm().requestUri(requestUri).open();
         oauth.responseMode("query"); // Keycloak uses some default response mode as response type is not valid
-        assertRedirectedToClientWithError(OAuthErrorException.INVALID_REQUEST, "Parameter response_type does not match");
+        assertRedirectedToClientWithError(OAuthErrorException.INVALID_REQUEST_OBJECT, "Parameter response_type does not match");
         oauth.responseMode(null);
 
         oauth.responseType(OIDCResponseType.CODE);
