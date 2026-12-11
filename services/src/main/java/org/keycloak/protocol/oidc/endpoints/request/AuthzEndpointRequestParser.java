@@ -62,6 +62,8 @@ public abstract class AuthzEndpointRequestParser {
 
     private static final Logger logger = Logger.getLogger(AuthzEndpointRequestParser.class);
 
+    public static final String RESPONSE_TYPE_MISMATCH_MESSAGE = "Parameter response_type does not match";
+
     protected final OIDCProviderConfig config;
     protected final int additionalReqParamsMaxNumber;
     protected final int additionalReqParamsMaxSize;
@@ -158,7 +160,7 @@ public abstract class AuthzEndpointRequestParser {
     protected void validateResponseTypeParameter(String responseTypeParameter, AuthorizationEndpointRequest request) {
         if (responseTypeParameter != null && request.responseType != null && !request.responseType.equals(responseTypeParameter)) {
             logger.warnf("The response_type parameter doesn't match the one from OIDC 'request' or 'request_uri'");
-            request.setInvalidRequestMessage("Parameter response_type does not match");
+            request.setInvalidRequestMessage(RESPONSE_TYPE_MISMATCH_MESSAGE);
         }
     }
 
