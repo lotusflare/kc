@@ -29,6 +29,7 @@ import org.keycloak.rar.AuthorizationRequestContext;
 public class AuthorizationEndpointRequest {
 
     String invalidRequestMessage;
+    boolean responseTypeMismatch;
 
     String clientId;
     String redirectUri;
@@ -154,6 +155,14 @@ public class AuthorizationEndpointRequest {
 
     public void setInvalidRequestMessage(String invalidRequestMessage) {
         this.invalidRequestMessage = invalidRequestMessage;
+    }
+
+    public boolean isResponseTypeMismatch() {
+        return responseTypeMismatch;
+    }
+
+    public void setResponseTypeMismatch(boolean responseTypeMismatch) {
+        this.responseTypeMismatch = responseTypeMismatch;
     }
 
     public String getUiLocales() {

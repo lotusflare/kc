@@ -160,6 +160,7 @@ public abstract class AuthzEndpointRequestParser {
     protected void validateResponseTypeParameter(String responseTypeParameter, AuthorizationEndpointRequest request) {
         if (responseTypeParameter != null && request.responseType != null && !request.responseType.equals(responseTypeParameter)) {
             logger.warnf("The response_type parameter doesn't match the one from OIDC 'request' or 'request_uri'");
+            request.setResponseTypeMismatch(true);
             request.setInvalidRequestMessage(RESPONSE_TYPE_MISMATCH_MESSAGE);
         }
     }
