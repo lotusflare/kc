@@ -38,7 +38,6 @@ import org.keycloak.protocol.LoginProtocol;
 import org.keycloak.protocol.oidc.OIDCAdvancedConfigWrapper;
 import org.keycloak.protocol.oidc.OIDCConfigAttributes;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
-import org.keycloak.protocol.oidc.endpoints.request.AuthzEndpointRequestParser;
 import org.keycloak.protocol.oidc.TokenManager;
 import org.keycloak.protocol.oidc.endpoints.request.AuthorizationEndpointRequest;
 import org.keycloak.protocol.oidc.endpoints.request.RequestUriType;
@@ -275,8 +274,7 @@ public class AuthorizationEndpointChecker {
         if (invalidRequestMessage != null) {
             // Outer response_type disagrees with a request / request_uri object (CAMARA ACF-17d /
             // OIDC JAR). Other invalidRequestMessage cases stay invalid_request.
-            boolean responseTypeMismatch = AuthzEndpointRequestParser.RESPONSE_TYPE_MISMATCH_MESSAGE.equals(invalidRequestMessage);
-            String error = responseTypeMismatch
+            String error = request.isResponseTypeMismatch()
                     ? OAuthErrorException.INVALID_REQUEST_OBJECT
                     : Errors.INVALID_REQUEST;
             event.error(error);
