@@ -270,9 +270,15 @@ public class AuthorizationEndpointChecker {
     }
 
     public void checkInvalidRequestMessage() throws AuthorizationCheckException {
-        if (request.getInvalidRequestMessage() != null) {
-            event.error(Errors.INVALID_REQUEST);
-            throw new AuthorizationCheckException(Response.Status.BAD_REQUEST, Errors.INVALID_REQUEST, request.getInvalidRequestMessage());
+        String invalidRequestMessage = request.getInvalidRequestMessage();
+        if (invalidRequestMessage != null) {
+            // Outer response_type disagrees with a request / request_uri object (CAMARA ACF-17d /
+            // OIDC JAR). Other invalidRequestMessage cases stay invalid_request.
+            String error = request.isResponseTypeMismatch()
+                    ? OAuthErrorException.INVALID_REQUEST_OBJECT
+                    : Errors.INVALID_REQUEST;
+            event.error(error);
+            throw new AuthorizationCheckException(Response.Status.BAD_REQUEST, error, invalidRequestMessage);
         }
     }
 
