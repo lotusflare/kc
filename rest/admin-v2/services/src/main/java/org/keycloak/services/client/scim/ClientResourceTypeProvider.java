@@ -18,7 +18,6 @@ import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.validation.groups.Default;
-import jakarta.ws.rs.core.Response;
 
 import org.keycloak.authorization.fgap.AdminPermissionsSchema;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
@@ -29,7 +28,6 @@ import org.keycloak.events.admin.v2.AdminEventV2Builder;
 import org.keycloak.models.ClientModel;
 import org.keycloak.models.ClientSecretConstants;
 import org.keycloak.models.KeycloakSession;
-import org.keycloak.models.ModelException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
@@ -48,7 +46,6 @@ import org.keycloak.representations.admin.v2.validation.CreateClient;
 import org.keycloak.representations.admin.v2.validation.PatchClient;
 import org.keycloak.representations.admin.v2.validation.PutClient;
 import org.keycloak.representations.idm.ClientRepresentation;
-import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.scim.filter.ScimFilterException;
 import org.keycloak.scim.model.filter.ScimAttributeJpaExpressionResolver;
 import org.keycloak.scim.model.filter.ScimJPAPredicateEvaluator;
@@ -57,8 +54,6 @@ import org.keycloak.scim.resource.schema.attribute.Attribute;
 import org.keycloak.scim.resource.spi.BaseResourceTypeProvider;
 import org.keycloak.scim.resource.spi.SearchOptions;
 import org.keycloak.scim.resource.spi.SortField;
-import org.keycloak.services.RolesService;
-import org.keycloak.services.ServiceException;
 import org.keycloak.services.client.ClientSortField;
 import org.keycloak.services.client.SimpleClientModel;
 import org.keycloak.services.client.query.ClientQueryException;
@@ -71,13 +66,16 @@ import org.keycloak.services.clientpolicy.context.AdminClientUpdateContext;
 import org.keycloak.services.clientpolicy.context.AdminClientUpdatedContext;
 import org.keycloak.services.clientpolicy.context.ClientModelContext;
 import org.keycloak.services.clientpolicy.context.ClientSecretRotationContext;
+import org.keycloak.services.error.ProblemDetail;
+import org.keycloak.services.error.ProblemException;
+import org.keycloak.services.error.ProblemType;
 import org.keycloak.services.managers.ClientManager;
 import org.keycloak.services.managers.RealmManager;
 import org.keycloak.services.resources.admin.AdminEventBuilder;
 import org.keycloak.services.resources.admin.AdminRoot;
-import org.keycloak.services.resources.admin.RoleContainerResource;
 import org.keycloak.services.resources.admin.fgap.AdminPermissionEvaluator;
 import org.keycloak.services.resources.admin.fgap.AdminPermissions;
+import org.keycloak.services.roles.RoleService;
 import org.keycloak.validation.ValidationUtil;
 import org.keycloak.validation.jakarta.HibernateValidatorProvider;
 import org.keycloak.validation.jakarta.JakartaValidatorProvider;
@@ -93,15 +91,26 @@ import static org.keycloak.utils.StringUtil.isBlank;
  */
 public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientModel, BaseClientRepresentation> implements ScimAttributeJpaExpressionResolver {
 
-    private final static Map<String, BaseClientModelSchema<? extends BaseClientRepresentation>> SCHEMAS = Map.of(
+    public final static Map<String, BaseClientModelSchema<? extends BaseClientRepresentation>> SCHEMAS = Map.of(
             OIDCClientRepresentation.PROTOCOL, OIDCClientModelSchema.INSTANCE,
             SAMLClientRepresentation.PROTOCOL, SAMLClientModelSchema.INSTANCE);
+
+    /**
+     * Used to read clients that have no supported protocol, such as the built-in realm clients.
+     * Only the common fields are available, and clients cannot be created or updated with it.
+     */
+    private static final BaseClientModelSchema<BaseClientRepresentation> BASE_SCHEMA = new BaseClientModelSchema<>() {
+        @Override
+        public BaseClientRepresentation createRepresentation() {
+            return new BaseClientRepresentation();
+        }
+    };
     
     private final AdminPermissionEvaluator permissions;
     private final AdminEventBuilder adminEventBuilder;
     private final RealmModel realm;
     private final JakartaValidatorProvider validator;
-    private final RolesService rolesService;
+    private final RoleService roleService;
     
     public ClientResourceTypeProvider(KeycloakSession session) {
         super(session, SCHEMAS.values().stream());
@@ -110,7 +119,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
         this.permissions = AdminPermissions.evaluator(session, realm, authInfo);
         this.adminEventBuilder = new AdminEventV2Builder(realm, permissions.adminAuth(), session, session.getContext().getConnection()).resource(ResourceType.CLIENT);
         this.validator = new HibernateValidatorProvider(new ValidationContext(session, realm));
-        this.rolesService = new RolesService(session, realm, permissions, adminEventBuilder);
+        this.roleService = new RoleService(session, realm, permissions);
     }
 
     public Map<String, BaseClientModelSchema<? extends BaseClientRepresentation>> getSchemaMap() {
@@ -176,16 +185,16 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
         boolean create = model == null;
         validateUnknownFields(client);
         if (isBlank(client.getProtocol())) {
-            throw new ServiceException("protocol is required", Response.Status.BAD_REQUEST);
+            throw ProblemException.invalid("protocol", "is required");
         }
         BaseClientModelSchema schema = getSchema(client.getProtocol());
         if (create && context == PutClient.class && client.getUuid() != null && realm.getClientById(client.getUuid()) != null) {
-            throw new ServiceException("uuid already exists, but with a different clientId", Response.Status.BAD_REQUEST);
+            throw new ProblemException(ProblemType.CONFLICT, "uuid already exists, but with a different clientId");
         }
         if (!create && !Objects.equals(model.getProtocol(), client.getProtocol())) {
             // TODO: duplicates the validation logic, but needs to be done here because the class type is expected to match the protocol
             // an alternative would be to make the FieldResolver use the class, rather than the protocol to get the schema
-            throw new ServiceException("protocol cannot be changed for an existing client", Response.Status.BAD_REQUEST);
+            throw ProblemException.invalid("protocol", "cannot be changed for an existing client");
         }
         validator.validate(client, context, Default.class);
         var proposedRepresentation = getProposedOldRepresentation(realm, client, schema);
@@ -215,7 +224,9 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
             // Validate the fully populated model
             ValidationUtil.validateClient(session, model, create, r -> {
                 session.getTransactionManager().setRollbackOnly();
-                throw new ServiceException(r.getAllErrorsAsString(), Response.Status.BAD_REQUEST);
+                throw ProblemException.invalid(r.getErrors().stream()
+                        .map(e -> new ProblemDetail.Violation(schema.toApiFieldName(e.getFieldId()), e.getMessage()))
+                        .toList());
             });
             
             model.updateClient(); // this is fired for both create and update in RepresentationToModel
@@ -234,8 +245,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
             }
                     
             // Setup roles
-            var clientRoles = rolesService.resource(model);
-            handleRoles(clientRoles, client.getRoles());
+            handleRoles(model, client.getRoles());
     
             // OIDC specific
             if (client instanceof OIDCClientRepresentation oidcClient) {
@@ -246,7 +256,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
             fireAdminEvent(create ? OperationType.CREATE : OperationType.UPDATE, schema.fromModel(model));
             return schema.fromModel(model);
         } catch (ClientPolicyException e) {
-            throw new ServiceException(e.getErrorDetail(), Response.Status.BAD_REQUEST);
+            throw new ProblemException(ProblemType.POLICY_VIOLATION, e.getErrorDetail());
         }
     }
     
@@ -268,38 +278,42 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
         
     @Override
     protected boolean onDelete(ClientModel client) {
+        ClientManager clientManager = new ClientManager(new RealmManager(session));
+        // checked before the client policies, as the delete cannot succeed whatever they decide
+        if (clientManager.isInternalClient(realm.getName(), client.getClientId())) {
+            throw new ProblemException(ProblemType.VALIDATION_FAILED, "Built-in clients cannot be deleted");
+        }
+
         try {
             session.clientPolicy().triggerOnEvent(new AdminClientUnregisterContext(client, permissions.adminAuth()));
         } catch (ClientPolicyException e) {
-            throw new ServiceException(e.getErrorDetail(), Response.Status.BAD_REQUEST);
+            throw new ProblemException(ProblemType.POLICY_VIOLATION, e.getErrorDetail());
         }
 
-        var clientRepresentation = Optional.ofNullable(getSchemaMap().get(client.getProtocol())).map(s -> s.fromModel(client))
-                .orElseThrow(() -> new ServiceException("Cannot map client model", Response.Status.BAD_REQUEST));
+        var clientRepresentation = fromModel(client);
 
-        if (new ClientManager(new RealmManager(session)).removeClient(realm, client)) {
+        if (clientManager.removeClient(realm, client)) {
             fireAdminEvent(OperationType.DELETE, clientRepresentation);
         } else {
-            throw new ServiceException("Could not delete client", Response.Status.BAD_REQUEST);
+            // likely already deleted, but that's not guaranteed so a 400 will be reported - which is consistent with scim
+            throw new ProblemException(ProblemType.VALIDATION_FAILED, "Could not delete client");
         }
         
-        return true; // TODO: v2 throws a ServiceException rather than returning false - that provides a proper message
+        return true; // TODO: v2 throws a ProblemException rather than returning false - that provides a proper message
     }
 
     /**
-     * Fires a v2 admin event for client operations (only enabled for testing now to avoid duplicated admin events)
+     * Fires a v2 admin event for client operations
      *
      * @param operationType  the type of operation (CREATE, UPDATE, DELETE)
      * @param representation the v2 representation of the client
      */
     protected void fireAdminEvent(OperationType operationType, BaseClientRepresentation representation) {
-        if (Boolean.parseBoolean(System.getProperty("kc.admin-v2.client-service.events.enabled", "false"))) {
-            adminEventBuilder
-                    .operation(operationType)
-                    .resourcePath(session.getContext().getUri())
-                    .representation(representation)
-                    .success();
-        }
+        adminEventBuilder
+                .operation(operationType)
+                .resourcePath(session.getContext().getUri())
+                .representation(representation)
+                .success();
     }
 
     @Override
@@ -313,11 +327,18 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
         }
         
         // TODO: this validation could be pulled up to the rest layer and/or combinded with scim
-        validateFields(searchOptions.getAttributes().stream(), ClientResourceTypeProvider::isKnownField, "%s is an unknown field");
+        validateFields(searchOptions.getAttributes().stream(), ClientResourceTypeProvider::isKnownField,
+                "fields", "%s is an unknown field");
         validateFields(searchOptions.getSort().stream().map(SortField::fieldName),
-                field -> ClientSortField.fromApiName(field).isPresent(), "%s is not a sortable field");
+                field -> ClientSortField.fromApiName(field).isPresent(), "sort", "%s is not a sortable field");
 
         try {
+            try {
+                searchOptions.getFilterContext();
+            } catch (ScimFilterException e) {
+                // the parser message is not meant for clients, and describes tokens rather than the expression
+                throw ProblemException.invalid("q", "The 'q' filter expression is not valid");
+            }
             if (searchOptions.getFilterContext() != null) {
                 QueryParseUtils.validate(searchOptions.getFilterContext());
             }
@@ -355,22 +376,23 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
 
             q.orderBy(orders);
 
+            // Only the validation and building of the query are covered by the catch below. The stream is lazy: the
+            // rows are fetched and the clients are loaded while the response is serialized, so a failure there is
+            // neither caused by q nor reported as a problem.
             return closing(paginateQuery(em.createQuery(q), searchOptions.getStartIndex(), searchOptions.getCount()).getResultStream()
                     // Resolve through the provider to preserve adapter augmentation behavior.
                     .map(clientEntity -> session.clients().getClientById(realm, clientEntity.getId()))
                     .filter(Objects::nonNull)); // TODO: none of the clients should be null, this is more indicative of a potential problem
         } catch (ClientQueryException | ScimFilterException e) {
-            throw new ServiceException(e.getMessage(), Response.Status.BAD_REQUEST);
-        } catch (ModelException e) {
-            throw new ServiceException(e.getMessage(), Response.Status.BAD_REQUEST);
+            throw ProblemException.invalid("q", e.getMessage());
         }
     }
     
     // TODO: still need to have well defined handling for polymorphic fields
-    private void validateFields(Stream<String> fields, Predicate<String> fieldValidator, String message) {
+    private void validateFields(Stream<String> fields, Predicate<String> fieldValidator, String parameter, String message) {
         fields.forEach(field -> {
             if (!fieldValidator.test(field)) {
-                throw new ServiceException(message.formatted(field), Response.Status.BAD_REQUEST);
+                throw ProblemException.invalid(parameter, message.formatted(field));
             }
         });
     }
@@ -394,7 +416,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
     @Override
     protected BaseClientRepresentation createResourceTypeInstance(ClientModel model, List<String> attributes,
             List<String> excludedAttributes) {
-        BaseClientRepresentation result = populateFromSchema(getSchema(model.getProtocol()), model, attributes, excludedAttributes);
+        BaseClientRepresentation result = populateFromSchema(getReadSchema(model.getProtocol()), model, attributes, excludedAttributes);
         if (!permissions.clients().canManage(model)) {
             result = StripSecretsUtilsV2.stripSecrets(session, result);
         }
@@ -423,12 +445,12 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
     }
 
     public static BaseClientRepresentation fromModel(ClientModel client) {
-        String protocol = client.getProtocol();
-        BaseClientModelSchema<?> schema = protocol != null ? SCHEMAS.get(protocol) : null;
-        if (schema != null) {
-            return schema.fromModel(client);
-        }
-        return null;
+        return getReadSchema(client.getProtocol()).fromModel(client);
+    }
+
+    private static BaseClientModelSchema<? extends BaseClientRepresentation> getReadSchema(String protocol) {
+        BaseClientModelSchema<? extends BaseClientRepresentation> schema = protocol != null ? SCHEMAS.get(protocol) : null;
+        return schema != null ? schema : BASE_SCHEMA;
     }
     
     /**
@@ -473,25 +495,25 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
     /**
      * Declaratively manage client roles - ensures the client has exactly the roles specified in 'rolesFromRep'
      * <p>
-     * Reuses API v1 logic
+     * Role events are intentionally not fired here, the client event carries the change.
      */
-    protected void handleRoles(RoleContainerResource clientRoles, Set<String> rolesFromRep) {
+    protected void handleRoles(ClientModel client, Set<String> rolesFromRep) {
         Set<String> desiredRoleNames = Optional.ofNullable(rolesFromRep)
                 .orElse(Collections.emptySet());
 
-        Set<String> currentRoleNames = clientRoles.getRoles(null, null, null, false)
-                .map(RoleRepresentation::getName)
+        Set<String> currentRoleNames = roleService.list(client, null, null, null)
+                .map(RoleModel::getName)
                 .collect(Collectors.toSet());
 
         // Add missing roles (in desiredRoleNames but not in currentRoleNames)
         desiredRoleNames.stream()
                 .filter(roleName -> !currentRoleNames.contains(roleName))
-                .forEach(roleName -> clientRoles.doCreateRole(new RoleRepresentation(roleName, "", false)));
+                .forEach(roleName -> roleService.create(client, roleName, "", null));
 
         // Remove extra roles (in currentRoleNames but not in desiredRoleNames)
         currentRoleNames.stream()
                 .filter(role -> !desiredRoleNames.contains(role))
-                .forEach(clientRoles::deleteRole);
+                .forEach(roleName -> roleService.delete(client, roleName));
     }
 
     /**
@@ -510,7 +532,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
         }
 
         UserModel serviceAccountUser = new ClientManager(new RealmManager(session)).getServiceAccountUser(model)
-                .orElseThrow(() -> new ServiceException("Cannot find service account user", Response.Status.BAD_REQUEST));
+                .orElseThrow(() -> new ProblemException(ProblemType.INTERNAL_ERROR, "Cannot find service account user"));
 
         RealmModel realm = model.getRealm();
         Set<String> desiredRoleNames = Optional.ofNullable(rep.getServiceAccountRoles()).orElse(Collections.emptySet());
@@ -526,7 +548,7 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
             RoleModel clientRole = model.getRole(roleName);
             RoleModel resolved = clientRole != null ? clientRole : realm.getRole(roleName);
             if (resolved == null) {
-                throw new ServiceException("Cannot assign role to the service account (field 'serviceAccount.roles') as it does not exist", Response.Status.BAD_REQUEST);
+                throw ProblemException.invalid("serviceAccountRoles", "Cannot assign role to the service account as it does not exist");
             }
             rolesToAdd.add(resolved);
         }
@@ -555,16 +577,17 @@ public class ClientResourceTypeProvider extends BaseResourceTypeProvider<ClientM
 
     protected void validateUnknownFields(BaseClientRepresentation rep) {
         if (!rep.getAdditionalFields().isEmpty()) {
-            throw new ServiceException("Payload contains unknown fields: " + rep.getAdditionalFields().keySet(), Response.Status.BAD_REQUEST);
+            throw ProblemException.invalid(rep.getAdditionalFields().keySet().stream()
+                    .map(field -> new ProblemDetail.Violation(field, "unknown field"))
+                    .toList());
         }
     }
     
     @SuppressWarnings("unchecked")
     public <R extends BaseClientRepresentation> BaseClientModelSchema<R> getSchema(String protocol) {
-        BaseClientModelSchema<?> schema = getSchemaMap().get(protocol);
+        BaseClientModelSchema<?> schema = protocol != null ? getSchemaMap().get(protocol) : null;
         if (schema == null) {
-            throw new ServiceException("Schema not found, unsupported client protocol: " + protocol,
-                    Response.Status.BAD_REQUEST);
+            throw ProblemException.invalid("protocol", "unsupported client protocol: " + protocol);
         }
         return (BaseClientModelSchema<R>) schema;
     }

@@ -8,14 +8,8 @@ import java.util.stream.Stream;
 
 import jakarta.annotation.Nonnull;
 import jakarta.validation.Valid;
-import jakarta.ws.rs.ForbiddenException;
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
-import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.WebApplicationException;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import org.keycloak.admin.api.ListOptions;
@@ -28,8 +22,9 @@ import org.keycloak.representations.admin.v2.BaseClientRepresentation;
 import org.keycloak.scim.resource.spi.SearchOptions;
 import org.keycloak.scim.resource.spi.SortField;
 import org.keycloak.scim.resource.spi.SortField.SortOrder;
-import org.keycloak.services.ServiceException;
 import org.keycloak.services.client.scim.ClientResourceTypeProvider;
+import org.keycloak.services.error.ProblemException;
+import org.keycloak.services.error.ProblemType;
 
 public class DefaultClientsApi implements ClientsApi {
 
@@ -62,7 +57,7 @@ public class DefaultClientsApi implements ClientsApi {
                 .map(DefaultClientsApi::parseSortField)
                 .collect(Collectors.toUnmodifiableList());
         if (parsedSortSegments.isEmpty()) {
-            throw new IllegalArgumentException("sort must specify at least one field");
+            throw ProblemException.invalid("sort", "must specify at least one field");
         }
         return parsedSortSegments;
     }
@@ -71,7 +66,7 @@ public class DefaultClientsApi implements ClientsApi {
         String[] parts = segment.split("\\|", 2);
         String fieldName = parts[0].trim();
         if (fieldName.isEmpty()) {
-            throw new IllegalArgumentException("sort must specify at least one field");
+            throw ProblemException.invalid("sort", "must specify at least one field");
         }
         SortOrder order = parts.length == 1 ? SortOrder.ASC : parseSortOrder(parts[1].trim());
         return new SortField(fieldName, order);
@@ -86,78 +81,62 @@ public class DefaultClientsApi implements ClientsApi {
                 return order;
             }
         }
-        throw new IllegalArgumentException("sort direction must be asc or desc");
+        throw ProblemException.invalid("sort", "direction must be asc or desc");
     }
     
-    @GET
-    @Produces(MediaType.APPLICATION_JSON)
     @Override
     public Stream<BaseClientRepresentation> getClients(ListOptions listOptions) {
+        Integer offset;
         try {
-            Integer offset = listOptions.getOffset();
-            Integer limit = listOptions.getLimit();
-            if (offset != null && offset < 0) {
-                throw new WebApplicationException("offset must be greater than or equal to 0", Response.Status.BAD_REQUEST);
-            }
-            if (limit != null && limit < 1) {
-                throw new WebApplicationException("limit must be greater than or equal to 1", Response.Status.BAD_REQUEST);
-            }
-            int normalizedOffset = offset != null ? offset : 0;
-            int normalizedLimit = limit != null ? limit : Constants.DEFAULT_MAX_RESULTS;
-
-            var builder = SearchOptions.builder();
-            builder.withAttributes(Optional.ofNullable(listOptions.getFields()).map(List::copyOf).orElse(null))
-                    .withCount(normalizedLimit).withStartIndex(normalizedOffset).withFilter(listOptions.getQuery());
-            
-            String sort = listOptions.getSort();
-            try {
-                if (sort != null && !sort.isEmpty()) {
-                    builder.withSort(getSortFields(sort));
-                }
-            } catch (IllegalArgumentException e) {
-                throw new WebApplicationException(e.getMessage(), Response.Status.BAD_REQUEST);
-            }
-            
-            return typeProvider.getAll(builder.build());
-            
-        } catch (ServiceException e) {
-            throw e.toWebApplicationException();
-        } catch (org.keycloak.scim.protocol.ForbiddenException e) {
-            throw new jakarta.ws.rs.ForbiddenException();
+            offset = listOptions.getOffset();
+        } catch (NumberFormatException e) {
+            throw ProblemException.invalid("offset", "must be an integer");
         }
+        Integer limit;
+        try {
+            limit = listOptions.getLimit();
+        } catch (NumberFormatException e) {
+            throw ProblemException.invalid("limit", "must be an integer");
+        }
+        if (offset != null && offset < 0) {
+            throw ProblemException.invalid("offset", "must be greater than or equal to 0");
+        }
+        if (limit != null && limit < 1) {
+            throw ProblemException.invalid("limit", "must be greater than or equal to 1");
+        }
+        int normalizedOffset = offset != null ? offset : 0;
+        int normalizedLimit = limit != null ? limit : Constants.DEFAULT_MAX_RESULTS;
+
+        var builder = SearchOptions.builder();
+        builder.withAttributes(Optional.ofNullable(listOptions.getFields()).map(List::copyOf).orElse(null))
+                .withCount(normalizedLimit).withStartIndex(normalizedOffset).withFilter(listOptions.getQuery());
+
+        String sort = listOptions.getSort();
+        if (sort != null && !sort.isEmpty()) {
+            builder.withSort(getSortFields(sort));
+        }
+
+        // The returned stream is lazy and is consumed while the response is serialized. Everything that can be
+        // rejected up front (parameters, the query, permissions) is done by getAll before it returns, so it is
+        // reported as a problem. A failure while a later element is read or converted happens after the opening
+        // bracket of the array was written, so it can no longer be reported: the array is left unclosed.
+        // TODO: the page is not materialized here to report those failures, until the maximum number of results is capped
+        return typeProvider.getAll(builder.build());
     }
 
-    @POST
     @Override
     public Response createClient(@Valid BaseClientRepresentation client) {
-        try {
-            return Response.status(Response.Status.CREATED)
-                    .entity(typeProvider.create(client))
-                    .build();
-        } catch (ServiceException e) {
-            throw e.toWebApplicationException();
-        } catch (org.keycloak.scim.protocol.ForbiddenException e) {
-            throw new jakarta.ws.rs.ForbiddenException();
+        if (client == null) {
+            throw new ProblemException(ProblemType.MALFORMED_BODY, "A request body is required");
         }
-    }
-
-    /**
-     * When the path {@code clientId} does not resolve, return 403 if the caller
-     * cannot list clients
-     * (anti client-ID phishing), matching {@code ClientsResource#getClient} for
-     * Admin API v1.
-     */
-    private void enforceAntiPhishingIfClientMissing(String clientId) {
-        // TODO: align with the scim anti-phishing check once https://github.com/keycloak/keycloak/issues/52147 is addressed
-        if (realm.getClientByClientId(clientId) == null && !typeProvider.getPermissions().clients().canList()) {
-            throw new ForbiddenException();
-        }
+        return Response.status(Response.Status.CREATED)
+                .entity(typeProvider.create(client))
+                .build();
     }
 
     @Path("{id}")
     @Override
     public ClientApi client(@PathParam("id") String clientId) {
-        enforceAntiPhishingIfClientMissing(clientId);
         return new DefaultClientApi(session, clientId, typeProvider);
     }
 

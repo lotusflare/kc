@@ -30,7 +30,6 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.keycloak.authorization.UserManagedPermissionUtil;
 import org.keycloak.authorization.model.PermissionTicket;
 import org.keycloak.authorization.model.Policy;
 import org.keycloak.authorization.model.Resource;
@@ -977,6 +976,13 @@ public class StoreFactoryCacheSession implements CachedStoreFactoryProvider {
         }
 
         @Override
+        public boolean existsByResourceTypeAndConfig(ResourceServer resourceServer, String resourceType, String configKey, String configValue) {
+            // not cached, at the cost of one query per call: a stale result could wrongly report that no policy has the
+            // config, which callers rely on to skip work, e.g. evaluating the denies inherited from ancestor groups
+            return getPolicyStoreDelegate().existsByResourceTypeAndConfig(resourceServer, resourceType, configKey, configValue);
+        }
+
+        @Override
         public List<Policy> findByScopes(ResourceServer resourceServer, List<Scope> scopes) {
             if (scopes == null) return null;
             Set<Policy> result = new HashSet<>();
@@ -1114,8 +1120,6 @@ public class StoreFactoryCacheSession implements CachedStoreFactoryProvider {
             invalidationEvents.add(PermissionTicketRemovedEvent.create(id, permission.getOwner(), permission.getRequester(), permission.getResource().getId(), permission.getResource().getName(), scopeId, permission.getResourceServer().getId()));
             cache.permissionTicketRemoval(id, permission.getOwner(), permission.getRequester(), permission.getResource().getId(), permission.getResource().getName(),scopeId, permission.getResourceServer().getId(), invalidations);
             getPermissionTicketStoreDelegate().delete(id);
-            UserManagedPermissionUtil.removePolicy(permission, StoreFactoryCacheSession.this);
-
         }
 
         @Override

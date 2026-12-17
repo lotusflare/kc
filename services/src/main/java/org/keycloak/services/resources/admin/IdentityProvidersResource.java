@@ -148,6 +148,9 @@ public class IdentityProvidersResource {
             config = StreamUtil.readString(is);
         }
         IdentityProviderFactory<?> providerFactory = getProviderFactoryById(providerId);
+        if (providerFactory == null) {
+            throw ErrorResponse.error("Invalid identity provider id " + providerId, BAD_REQUEST);
+        }
         return providerFactory.parseConfig(session, config);
     }
 
@@ -216,6 +219,9 @@ public class IdentityProvidersResource {
         }
 
         IdentityProviderFactory providerFactory = getProviderFactoryById(providerId);
+        if (providerFactory == null) {
+            throw ErrorResponse.error("Invalid identity provider id " + providerId, BAD_REQUEST);
+        }
 
         Map<String, String> config;
         try {
@@ -321,6 +327,7 @@ public class IdentityProvidersResource {
         Organizations.stripOrganizationId(representation);
 
         try {
+            IdentityProviderResource.requireManageRealmForVaultExpressions(auth, representation.getConfig(), null);
             IdentityProviderModel identityProvider = RepresentationToModel.toModel(realm, representation, session);
             if (!auth.hasOneAdminRole(AdminRoles.MANAGE_REALM) && identityProvider.isAllowAdminRoleMapping()) {
                 throw ErrorResponse.error("Only users with '" + AdminRoles.MANAGE_REALM

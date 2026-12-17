@@ -7,7 +7,12 @@ import dts from "vite-plugin-dts";
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const external = ["react", "react/jsx-runtime", "react-dom"];
+  const external = [
+    "react",
+    "react/jsx-runtime",
+    "react-dom",
+    "react-dom/client",
+  ];
   const plugins = [react(), checker({ typescript: true })];
   const input = env.LIB ? undefined : "src/main.tsx";
   if (env.LIB) {
@@ -25,7 +30,7 @@ export default defineConfig(({ mode }) => {
         },
       }
     : {
-        outDir: "target/classes/theme/keycloak.v3/account/resources",
+        outDir: "target/classes/theme/keycloak.v4/account/resources",
       };
   return {
     base: "",

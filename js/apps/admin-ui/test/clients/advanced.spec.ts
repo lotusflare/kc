@@ -3,19 +3,19 @@ import { v4 as uuidv4 } from "uuid";
 import adminClient from "../utils/AdminClient.ts";
 import { login } from "../utils/login.ts";
 import { goToClients, goToRealm } from "../utils/sidebar.ts";
-import { assertEmptyTable, clickTableRowItem } from "../utils/table.ts";
+import { clickTableRowItem } from "../utils/table.ts";
 import { OID4VCI_SERVER_FEATURE } from "../utils/oid4vci.ts";
 import { createDefaultTrustProvider } from "../identity-providers/main.ts";
+import { assertSwitchIsChecked, switchOff, switchOn } from "../utils/form.ts";
+import { assertNotificationMessage } from "../utils/masthead.ts";
 import {
   assertAccessTokenSignatureAlgorithm,
   assertAdvancedSwitchesOn,
   assertBrowserFlowInput,
-  assertOnExcludeSessionStateSwitch,
   assertTestClusterAvailability,
   assertTokenLifespanClientOfflineSessionMaxVisible,
   assertDirectGrantInput,
   clickAdvancedSwitches,
-  clickAllCompatibilitySwitch,
   deleteClusterNode,
   expandClusterNode,
   goToAdvancedTab,
@@ -29,7 +29,6 @@ import {
   selectAccessTokenSignatureAlgorithm,
   selectBrowserFlowInput,
   selectDirectGrantInput,
-  switchOffExcludeSessionStateSwitch,
   saveAuthFlowOverride,
   revertAuthFlowOverride,
   saveOid4vci,
@@ -66,12 +65,15 @@ test.describe.serial("Advanced tab test", () => {
 
   test("Clustering", async ({ page }) => {
     const host = "localhost";
+    const emptyClusterNodes = page
+      .getByRole("region", { name: "Registered cluster nodes", exact: true })
+      .getByTestId("empty-state");
     await expandClusterNode(page);
-    await assertEmptyTable(page);
+    await expect(emptyClusterNodes).toBeVisible();
     await registerNodeManually(page, host);
     await assertTestClusterAvailability(page, true);
     await deleteClusterNode(page, host);
-    await assertEmptyTable(page);
+    await expect(emptyClusterNodes).toBeVisible();
   });
 
   test("Fine grain OpenID connect configuration", async ({ page }) => {
@@ -84,11 +86,28 @@ test.describe.serial("Advanced tab test", () => {
   });
 
   test("OIDC Compatibility Modes configuration", async ({ page }) => {
-    await clickAllCompatibilitySwitch(page);
+    await expect(page.locator("#useRefreshTokens")).toBeVisible();
+    // switches retired in 27.0
+    await expect(
+      page.locator("#excludeSessionStateFromAuthenticationResponse-switch"),
+    ).toHaveCount(0);
+    await expect(
+      page.locator("#excludeIssuerFromAuthenticationResponse-switch"),
+    ).toHaveCount(0);
+    await expect(page.locator("#useLowerCaseBearerType")).toHaveCount(0);
+
+    await switchOff(page, "#useRefreshTokens");
     await saveCompatibility(page);
-    await switchOffExcludeSessionStateSwitch(page);
+    await assertNotificationMessage(page, "Client successfully updated");
+
+    await switchOn(page, "#useRefreshTokens");
     await revertCompatibility(page);
-    await assertOnExcludeSessionStateSwitch(page);
+    await assertSwitchIsChecked(page, "#useRefreshTokens", true);
+
+    // restore the original setting for the remaining tests
+    await switchOn(page, "#useRefreshTokens");
+    await saveCompatibility(page);
+    await assertNotificationMessage(page, "Client successfully updated");
   });
 
   test("Client Offline Session Max", async ({ page }) => {

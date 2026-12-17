@@ -660,30 +660,12 @@ public class TokenManager {
 
         Map<String, ClientScopeModel> allOptionalScopes = client.getClientScopes(false);
 
-        OrganizationScope orgScope = tryResolveOrganizationScope(session, scopeParam, user);
+        OrganizationScope orgScope = OrganizationScope.tryResolveOrganizationScope(session, scopeParam, user);
         // Add optional client scopes requested by scope parameter
         return Stream.concat(parseScopeParameter(scopeParam)
                         .map(name -> tryResolveOrganizationClientScope(session, name, allOptionalScopes, user, orgScope))
                         .filter(Objects::nonNull),
                 clientScopes).distinct();
-    }
-
-    private static OrganizationScope tryResolveOrganizationScope(KeycloakSession session, String scopeParam, UserModel user) {
-        if (Profile.isFeatureEnabled(Feature.ORGANIZATION)) {
-            OrganizationScope orgScope = OrganizationScope.valueOfScope(session, scopeParam);
-
-            if (orgScope == null) {
-                return null;
-            }
-
-            if (user != null && orgScope.resolveOrganizations(user, scopeParam, session).findAny().isEmpty()) {
-                return null;
-            }
-
-            return orgScope;
-        } else {
-            return null;
-        }
     }
 
     private static ClientScopeModel tryResolveOrganizationClientScope(KeycloakSession session, String requestedScope,
@@ -784,7 +766,7 @@ public class TokenManager {
                             d -> d.getClientScope()
                     ));
             // consider organization scopes
-            OrganizationScope orgScope = tryResolveOrganizationScope(session, scopes, user);
+            OrganizationScope orgScope = OrganizationScope.tryResolveOrganizationScope(session, scopes, user);
             clientScopes = rawScopes.stream()
                     .map(name -> {
                         ClientScopeModel scope = tryResolveOrganizationClientScope(session, name, detailScopes, user, orgScope);
@@ -1138,7 +1120,7 @@ public class TokenManager {
         AccessTokenContext tokenCtx = encoder.getTokenContextFromClientSessionContext(clientSessionCtx, SecretGenerator.getInstance().generateSecureID(), isOffline);
         token.id(encoder.encodeTokenId(tokenCtx));
 
-        token.type(formatTokenType(client, token));
+        token.type(resolveTokenType(token));
         if (UserSessionModel.SessionPersistenceState.TRANSIENT.equals(userSession.getPersistenceState())) {
             token.subject(user.getId());
         }
@@ -1270,7 +1252,7 @@ public class TokenManager {
             this.session = session;
             this.userSession = userSession;
             this.clientSessionCtx = clientSessionCtx;
-            this.responseTokenType = tokenManager.formatTokenType(client, null);
+            this.responseTokenType = resolveTokenType(null);
             this.tokenManager = tokenManager;
         }
 
@@ -1302,7 +1284,7 @@ public class TokenManager {
 
         public AccessTokenResponseBuilder accessToken(AccessToken accessToken) {
             this.accessToken = accessToken;
-            this.responseTokenType = tokenManager.formatTokenType(client, accessToken);
+            this.responseTokenType = resolveTokenType(accessToken);
             return this;
         }
 
@@ -1324,7 +1306,7 @@ public class TokenManager {
         public AccessTokenResponseBuilder generateAccessToken() {
             UserModel user = userSession.getUser();
             accessToken = tokenManager.createClientAccessToken(session, realm, client, user, userSession, clientSessionCtx, clientSessionCtx.isOfflineTokenRequested());
-            responseTokenType = tokenManager.formatTokenType(client, accessToken);
+            responseTokenType = resolveTokenType(accessToken);
             return this;
         }
 
@@ -1591,14 +1573,9 @@ public class TokenManager {
 
     }
 
-    private String formatTokenType(ClientModel client, AccessToken accessToken) {
-        final String tokenType = Optional.ofNullable(accessToken).map(AccessToken::getType)
-                                                                 .orElse(TokenUtil.TOKEN_TYPE_BEARER);
-        if (OIDCAdvancedConfigWrapper.fromClientModel(client).isUseLowerCaseInTokenResponse()) {
-            logger.warnf("Using deprecated switch 'Use lower-case bearer type in token responses'. The switch might be removed in future Keycloak versions. Please update your application to handle correctly type 'Bearer' instead of 'bearer'.");
-            return tokenType.toLowerCase();
-        }
-        return tokenType;
+    private static String resolveTokenType(AccessToken accessToken) {
+        return Optional.ofNullable(accessToken).map(AccessToken::getType)
+                                               .orElse(TokenUtil.TOKEN_TYPE_BEARER);
     }
 
     private AccessToken restrictRequestedAudience(AccessToken accessToken, Set<String> audience) {
