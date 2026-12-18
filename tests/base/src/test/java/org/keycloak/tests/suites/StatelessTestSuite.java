@@ -6,6 +6,7 @@ import org.keycloak.testframework.server.KeycloakServerConfig;
 import org.keycloak.testframework.server.KeycloakServerConfigBuilder;
 import org.keycloak.tests.admin.client.SessionTest;
 import org.keycloak.tests.admin.concurrency.ConcurrentLoginTest;
+import org.keycloak.tests.forms.AuthenticationSessionUserTest;
 import org.keycloak.tests.loginfailures.LoginFailureExpirationTest;
 import org.keycloak.tests.model.SingleUseProviderTest;
 import org.keycloak.tests.model.UserSessionProviderOfflineTest;
@@ -31,6 +32,7 @@ import org.junit.platform.suite.api.Suite;
         SessionTimeoutValidationTest.class,
         LoginFailureExpirationTest.class,
         OrganizationMemberTest.class,
+        AuthenticationSessionUserTest.class,
         SingleUseProviderTest.class
 })
 public class StatelessTestSuite {
