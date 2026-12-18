@@ -73,6 +73,10 @@ public class LoginPage extends AbstractLoginPage {
         return !driver.driver().findElements(By.id(id)).isEmpty();
     }
 
+    public boolean isUsernameInputPresent() {
+        return !driver.driver().findElements(By.id("username")).isEmpty();
+    }
+
     public void rememberMe(boolean value) {
         boolean selected = isRememberMe();
         if ((value && !selected) || !value && selected) {
@@ -135,5 +139,9 @@ public class LoginPage extends AbstractLoginPage {
         } catch (NoSuchElementException e) {
             return false;
         }
+    }
+
+    public void clickResetLogin() {
+        driver.findElement(By.id("reset-login")).click();
     }
 }
