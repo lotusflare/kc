@@ -4,7 +4,7 @@ run-name: "LF Keycloak candidate ${{ github.ref_name }}"
 on:
   push:
     tags:
-      - '*.*.*-lf.*'
+      - '[0-9]+.[0-9]+.[0-9]+-lf.[0-9]+'
 
 permissions: {}
 
@@ -28,13 +28,18 @@ jobs:
             exit 1
           fi
           version="${BASH_REMATCH[1]}"
+          # The image name uses rc-<tag>-<40 hex digits>. Docker tags allow 128 characters.
+          if (( ${#GITHUB_REF_NAME} > 84 )) || [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid LF tag length or push SHA"
+            exit 1
+          fi
           if [[ "$GITHUB_REF_PROTECTED" != true ]]; then
             echo "::error::Configure the LF tag ruleset before dispatching builds"
             exit 1
           fi
           [[ "$BUILD_REPO" =~ ^lotusflare/[A-Za-z0-9_.-]+$ ]] || { echo "::error::Missing or invalid build repository"; exit 1; }
           : "${GH_TOKEN:?Missing dispatch credential in lf-candidate-dispatch}"
-          gh api --method POST "repos/$BUILD_REPO/actions/workflows/build-keycloak-release-candidate.yml/dispatches" \
+          gh api --method POST "repos/$BUILD_REPO/actions/workflows/build-keycloak-lf-tag.yml/dispatches" \
             -f ref=main -f "inputs[keycloak_version]=$version" -f "inputs[base_lf_branch]=lf-$version" \
             -f "inputs[lf_tag]=$GITHUB_REF_NAME" -f "inputs[lf_sha]=$GITHUB_SHA" \
             -f "inputs[correlation_id]=kc-$GITHUB_RUN_ID" -f 'inputs[dry_run]=false' --silent
