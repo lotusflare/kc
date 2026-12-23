@@ -1,0 +1,40 @@
+name: LF Keycloak candidate
+run-name: "LF Keycloak candidate ${{ github.ref_name }}"
+
+on:
+  push:
+    tags:
+      - '*.*.*-lf.*'
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.repository == 'lotusflare/kc' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Restrict this environment to protected LF tags. No checkout or build runs here.
+    environment: lf-candidate-dispatch
+    steps:
+      - name: Request an LF candidate build
+        env:
+          BUILD_REPO: ${{ vars.LF_CANDIDATE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.LF_CANDIDATE_DISPATCH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-lf\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected an LF tag such as 26.8.3-lf.1"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          if [[ "$GITHUB_REF_PROTECTED" != true ]]; then
+            echo "::error::Configure the LF tag ruleset before dispatching builds"
+            exit 1
+          fi
+          [[ "$BUILD_REPO" =~ ^lotusflare/[A-Za-z0-9_.-]+$ ]] || { echo "::error::Missing or invalid build repository"; exit 1; }
+          : "${GH_TOKEN:?Missing dispatch credential in lf-candidate-dispatch}"
+          gh api --method POST "repos/$BUILD_REPO/actions/workflows/build-keycloak-release-candidate.yml/dispatches" \
+            -f ref=main -f "inputs[keycloak_version]=$version" -f "inputs[base_lf_branch]=lf-$version" \
+            -f "inputs[lf_tag]=$GITHUB_REF_NAME" -f "inputs[lf_sha]=$GITHUB_SHA" \
+            -f "inputs[correlation_id]=kc-$GITHUB_RUN_ID" -f 'inputs[dry_run]=false' --silent
